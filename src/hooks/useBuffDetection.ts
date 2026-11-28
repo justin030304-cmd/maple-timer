@@ -7,7 +7,7 @@ import { BUFF_DIGIT_MODEL } from '../lib/buffDigitModel'
 import templateURL from '../assets/buff-targets.png'
 export interface BuffObservation { clock:BuffClock; detail:string; score:number|null; number:number|null; candidate:BuffMatch|null; time?:BuffTimeReading|null; loading?:boolean; error?:string }
 
-export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:MediaStream|null;videoRef:RefObject<HTMLVideoElement|null>;monitors:Monitor[];onAlert:(monitors:Monitor[])=>void}){
+export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:MediaStream|null;videoRef:RefObject<HTMLVideoElement|null>;monitors:Monitor[];onAlert:(monitors:Monitor[],endedId?:string)=>void}){
   const [observations,setObservations]=useState<Record<string,BuffObservation>>({})
   const latest=useRef({monitors,onAlert});latest.current={monitors,onAlert}
   const session=useRef<{source:MediaStream|null;clocks:Record<string,BuffClock>;targets:Record<string,string>;notified:Set<string>;history:{expiresAt:number;warnBeforeSec:number}[]}>({source:null,clocks:{},targets:{},notified:new Set(),history:[]})
@@ -24,6 +24,9 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
     const {clocks,notified,history}=session.current
     const positions:Record<string,BuffMatch|undefined>={}
     const identities:Record<string,BuffIdentity>={}
+    const unionEndings=new Map<string,{expiresAt:number;fadedFrames:number}>()
+    const unionLocalMisses=new Map<string,number>()
+    const unionInitialSearches=new Set<string>()
     const crop=document.createElement('canvas'),ctx=crop.getContext('2d',{willReadFrequently:true})!
     let requestId=0
     const pending=new Map<number,{owner:string;resolve:(matches:BuffMatch[])=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>()
@@ -53,9 +56,15 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
       const next:Record<string,BuffObservation>={}
       const monitor=latest.current.monitors.find(m=>m.id===original.id)??original,roi=monitor.roi!,source=videoRef.current
       let now=Date.now()
+      let ended=false
+      let waitingForFrame=false
+      let retryInitialSearch=false
       const previous=clocks[monitor.id]??emptyBuffClock()
       try{
-        if(!source||source.readyState<2)throw new Error('버프 감시 화면을 읽을 수 없습니다.')
+        if(!source||source.readyState<2){
+          waitingForFrame=true
+          throw new Error('버프 감시 화면을 읽을 수 없습니다.')
+        }
         const scale=Math.min(1,960/(roi.width*source.videoWidth))
         crop.width=Math.max(1,Math.round(roi.width*source.videoWidth*scale));crop.height=Math.max(1,Math.round(roi.height*source.videoHeight*scale))
         ctx.drawImage(source,roi.x*source.videoWidth,roi.y*source.videoHeight,roi.width*source.videoWidth,roi.height*source.videoHeight,0,0,crop.width,crop.height)
@@ -64,6 +73,17 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
         let found=positions[monitor.id]
         if(found&&!verifyBuffEdges(image,templates,found))found=relocateBuff(image,templates,found)??undefined
         if(!found){
+          const misses=unionLocalMisses.get(monitor.id)??0
+          const fadeFrames=unionEndings.get(monitor.id)?.fadedFrames??0
+          if(monitor.buffTarget==='union-wealth'&&positions[monitor.id]&&identities[monitor.id]?.frames>=2&&misses<2&&fadeFrames<2){
+            // Give a verified slot a short fresh-frame retry before an expensive
+            // sweep. Effects behind the dim icon can briefly obscure its edges.
+            unionLocalMisses.set(monitor.id,misses+1)
+            const held=advanceBuffClock(previous,null,now);clocks[monitor.id]=held
+            setObservations(current=>({...current,[monitor.id]:{clock:held,detail:'대상 아이콘 재확인 중 · 알림 보류',score:null,number:null,candidate:null}}))
+            timers.set(monitor.id,setTimeout(()=>void sample(templates,original),250))
+            return
+          }
           // Other targets may finish while this full search is in flight.
           // They must not alert using this target's now-unverified old clock.
           const held={...previous,valid:false};clocks[monitor.id]=held
@@ -71,26 +91,58 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
           const matches=await parse(image,templates,monitor)
           if(disposed)return
           found=matches.find(match=>match.target===monitor.buffTarget)
+          if(monitor.buffTarget==='union-wealth'&&!unionInitialSearches.has(monitor.id)){
+            // Sharing can first deliver a blank frame while the game feed starts.
+            unionInitialSearches.add(monitor.id)
+            retryInitialSearch=!found
+          }
         }
+        unionLocalMisses.delete(monitor.id)
         positions[monitor.id]=found
         const identity=advanceBuffIdentity(identities[monitor.id]??{candidate:null,frames:0},found??null);identities[monitor.id]=identity
         const confirmed=identity.frames>=2
         let number:number|null=null,time:BuffTimeReading|null=null,detail=found?'아이콘 확인 · 초 단위 숫자 대기':'대상 아이콘을 찾는 중'
+        let whiteMinutes=false
         if(found){
           const result=recognizeBuffTime(image,found,BUFF_DIGIT_MODEL)
-          if(result){time=result;number=result.seconds;detail=number>59?`아이콘 감지됨 · ${result.display} 남음 · 59초 이하에서 종료 추적`:'초 단위 감소 확인 중'}else if(hasWhiteMinuteLabel(image,found))detail='분 단위 표시 확인 · 마지막 59초 대기'
+          if(result){time=result;number=result.seconds;detail=number>59?`아이콘 감지됨 · ${result.display} 남음 · 59초 이하에서 종료 추적`:'초 단위 감소 확인 중'}
+          else if((whiteMinutes=hasWhiteMinuteLabel(image,found)))detail='분 단위 표시 확인 · 마지막 59초 대기'
           // Keep the location while the icon itself passes this frame's
           // identity check. Unreadable digits invalidate the clock, not the
           // icon; a missing/replaced icon still forces a fresh search above.
           else detail='아이콘 확인 · 시간 판독 대기 · 알림 보류'
         }
         if(!confirmed){number=null;time=null;if(found)detail='아이콘 후보 연속 확인 중 · 알림 보류'}
-        const clock=advanceBuffClock(previous,number,now);clocks[monitor.id]=clock
+        let clock=advanceBuffClock(previous,number,now)
+        if(monitor.buffTarget==='union-wealth'){
+          const ending=unionEndings.get(monitor.id)
+          if(clock.valid&&clock.expiresAt!==null&&number!==null&&number<=8){
+            unionEndings.set(monitor.id,{expiresAt:clock.expiresAt,fadedFrames:0})
+          }else if(ending&&now<=ending.expiresAt+6000){
+            // MapleStory hides the last few digits before removing the icon.
+            // A verified fade followed by a complete search miss confirms the end.
+            if(confirmed&&number===null&&!whiteMinutes){
+              ending.fadedFrames++
+              detail='유니온의 부 아이콘이 사라지는지 확인 중'
+            }else if(!found){
+              ended=ending.fadedFrames>=2&&now>=ending.expiresAt-1000
+              if(ended)clock={...clock,valid:true,expiresAt:Math.min(now,ending.expiresAt),lastReadAt:Date.now()}
+              unionEndings.delete(monitor.id)
+            }else if(whiteMinutes||number!==null&&number>8){
+              unionEndings.delete(monitor.id)
+            }else ending.fadedFrames=0
+          }else unionEndings.delete(monitor.id)
+        }
+        clocks[monitor.id]=clock
         if(clock.error){detail=clock.error;number=null;time=null}
+        else if(ended)detail='유니온의 부 종료 확인'
         else if(clock.valid)detail='종료 시점 추적 중'
         next[monitor.id]={clock,detail,score:found?.score??null,number,time,candidate:confirmed?found??null:null}
       }catch(error){
+        ended=false
         identities[monitor.id]={candidate:null,frames:0}
+        unionEndings.delete(monitor.id)
+        unionLocalMisses.delete(monitor.id)
         clocks[monitor.id]=advanceBuffClock(previous,null,now)
         next[monitor.id]={clock:clocks[monitor.id],detail:'분석 실패 · 알림 보류',score:null,number:null,candidate:null,error:error instanceof Error?error.message:'버프 인식 실패'}
       }
@@ -98,10 +150,15 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
       // before its fresh observation reaches the UI.
       if(disposed)return
       setObservations(current=>({...current,[monitor.id]:next[monitor.id]}))
-      const alertNow=Date.now(),eligible=targets.filter(m=>{const c=clocks[m.id];return c?.valid&&c.expiresAt!==null&&c.lastReadAt!==null&&alertNow-c.lastReadAt<4000})
+      const alertNow=Date.now(),eligible=targets.filter(m=>{
+        const c=clocks[m.id]
+        if(m.buffTarget==='union-wealth'&&m.warnBeforeSec===0&&c?.lastNumber!==0&&!(m.id===monitor.id&&ended))return false
+        return c?.valid&&c.expiresAt!==null&&c.lastReadAt!==null&&alertNow-c.lastReadAt<4000
+      })
       const groups=clusterBuffAlerts(eligible.map(m=>({id:m.id,name:BUFF_NAMES[m.buffTarget!],expiresAt:clocks[m.id].expiresAt!,cycle:clocks[m.id].cycle,warnBeforeSec:m.warnBeforeSec})),alertNow,notified,3000,history)
-      for(const group of groups)latest.current.onAlert(group.map(item=>latest.current.monitors.find(m=>m.id===item.id)!).filter(Boolean))
-      timers.set(monitor.id,setTimeout(()=>void sample(templates,original),positions[monitor.id]?800:2500))
+      for(const group of groups)latest.current.onAlert(group.map(item=>latest.current.monitors.find(m=>m.id===item.id)!).filter(Boolean),ended?monitor.id:undefined)
+      const fading=(unionEndings.get(monitor.id)?.fadedFrames??0)>0
+      timers.set(monitor.id,setTimeout(()=>void sample(templates,original),waitingForFrame||retryInitialSearch?250:fading?400:positions[monitor.id]?800:2500))
     }
     void(async()=>{
       try{

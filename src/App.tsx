@@ -153,8 +153,13 @@ export default function App() {
 
   const experience = useExperienceDetection({ stream, videoRef, monitor: expMonitor, mode: settings.expDetectionMode });
 
-  const onBuffAlert = useCallback((group: Monitor[]) => {
-    const message = `${group.map(m => m.name).join(', ')} 곧 종료됩니다.`;
+  const onBuffAlert = useCallback((group: Monitor[], endedId?: string) => {
+    const ended = group.find(m => m.id === endedId);
+    const upcoming = group.filter(m => m.id !== endedId);
+    const message = [
+      ended && `${ended.name} 종료를 확인했습니다.`,
+      upcoming.length > 0 && `${upcoming.map(m => m.name).join(', ')} 곧 종료됩니다.`,
+    ].filter(Boolean).join(' ');
     log(message, 'warning'); notify(message);
     const audible = group.find(m => readMonitorAudio(m.audio, 'buff').sound !== 'silent' && readMonitorAudio(m.audio, 'buff').volume > 0);
     if (audible) void speakAlert(message, audible);

@@ -7,7 +7,7 @@ export const BUFF_NAMES: Record<BuffTarget,string> = {potion:'비약','union-wea
 export interface BuffMatch { target: BuffTarget; x:number; y:number; size:number; score:number }
 // The small captured Union icon has different antialiasing from the original
 // reference. Keep captured variants; classification must still beat lookalikes.
-const positiveTiles=(tile:number)=>tile===0?[0,6]:[1,7,8,9]
+const positiveTiles=(tile:number)=>tile===0?[0,6]:[1,7,8,9,10]
 const negativeTiles=(tile:number)=>tile===0?[2]:[3,4,5]
 const luma=(data:Uint8ClampedArray,index:number)=>(data[index]+data[index+1]*2+data[index+2])/4
 function neutralFrame(frame:PixelFrame,x:number,y:number,size:number,coarse=false):boolean{
@@ -34,11 +34,15 @@ function paletteMatches(frame:PixelFrame,tile:number,x:number,y:number,size:numb
     }
     return count>=(coarse?1:2)
   }
+  let redMinusGreen=0
   for(const py of [.1,.17,.24])for(const px of [.2,.35,.5,.65,.8]){
     const i=((y+Math.floor(py*size))*frame.width+x+Math.floor(px*size))*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
     if(Math.min(r,g)>b+10&&Math.max(r,g)>80)count++
+    redMinusGreen+=r-g
   }
-  return count>=(coarse?1:3)
+  // Yellow-green also passes the gold brightness check. The neighboring green
+  // Union icon has a consistently greener cap, even under a yellow timer.
+  return count>=(coarse?1:3)&&redMinusGreen>=(coarse?-300:-180)
 }
 function patchCorrelation(frame:PixelFrame,templates:PixelFrame,tile:number,x:number,y:number,size:number,bottom:boolean,stride=1):number{
   let a=0,b=0,aa=0,bb=0,ab=0,n=0
@@ -77,9 +81,12 @@ function appearanceProposal(frame:PixelFrame,templates:PixelFrame,tiles:number[]
 function identityScore(frame:PixelFrame,templates:PixelFrame,tile:number,x:number,y:number,size:number):number{
   if(!neutralFrame(frame,x,y,size)||!paletteMatches(frame,tile,x,y,size))return 0
   let match=structuralClass(frame,templates,tile===0?[0,6]:[1,7],x,y,size)
+  let shadedMatch=false
   if(tile===1){
-    const shaded=structuralClass(frame,templates,[8,9],x,y,size)
-    if(shaded.top>=.8&&shaded.bottom>=.75&&shaded.score>=.85&&shaded.score>match.score)match=shaded
+    const shaded=structuralClass(frame,templates,[8,9,10],x,y,size)
+    // The countdown gets dimmer against changing game backgrounds. Keep the
+    // shaded match when both patches agree and clearly beat the lookalikes.
+    if(shaded.top>=.74&&shaded.bottom>=.72&&shaded.score>=.78&&shaded.score>match.score){match=shaded;shadedMatch=true}
   }
   if(match.top<.5||match.bottom<(tile===0?.4:.35)||match.score<(tile===0?.6:.64))return 0
   const other=structuralClass(frame,templates,negativeTiles(tile),x,y,size)
@@ -87,7 +94,7 @@ function identityScore(frame:PixelFrame,templates:PixelFrame,tile:number,x:numbe
   // that partial match only with a much stronger cap and lookalike separation.
   const clearUnionCap=tile===1&&size<=36&&match.top>=.8&&match.bottom>=.35&&match.score>=.64&&match.score-other.score>=.2
   if(!clearUnionCap&&(match.top<.5||match.bottom<(tile===0?.4:.55)||match.score<(tile===0?.6:.65)))return 0
-  if(match.score-other.score<(tile===0?.008:.05))return 0
+  if(match.score-other.score<(tile===0?.008:shadedMatch?.12:.05))return 0
   return match.score
 }
 /** Keep adjacent peaks from consuming the crowded buff search budget. */
@@ -101,13 +108,16 @@ function spreadProposals(items:{x:number;y:number;score:number}[],step:number){
   }
   return selected
 }
+const BUFF_SIZES=[20,24,28,30,32,34,36,38,40,42,44,45,46,48,52,56,60,64]
+const UNION_SIZES=[32,...BUFF_SIZES.filter(size=>size!==32)]
+
 /** Search scale includes 60px icons produced by the 960px analysis resize. */
 export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTarget[]=['potion','union-wealth']):BuffMatch[]{
   const result:BuffMatch[]=[]
   for(let tile=0;tile<2;tile++){
     if(!targets.includes(tile===0?'potion':'union-wealth'))continue
     let best:BuffMatch|null=null
-    for(const size of [20,24,28,30,32,34,36,38,40,42,44,45,46,48,52,56,60,64]){
+    for(const size of tile===1?UNION_SIZES:BUFF_SIZES){
       if(size>frame.width||size>frame.height)continue
       // At native 32px, a countdown can push the potion out of every coarse
       // shortlist. Check this one scale densely; final identity gates stay equal.
@@ -141,6 +151,9 @@ export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTar
         const value=identityScore(frame,templates,tile,x,y,size)
         if(value>0&&(!best||value>best.score))best={target:tile===0?'potion':'union-wealth',x,y,size,score:value}
       }
+      // Check the native Union size first so a strong match can start the
+      // countdown without waiting for a sweep of every capture scale.
+      if(tile===1&&size===32&&best&&best.score>=.9)break
     }
     if(best)result.push(best)
   }

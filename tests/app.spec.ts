@@ -144,7 +144,7 @@ const experienceLog = (page: Page) => page.locator('.activity-row').filter({ has
 async function beginCapture(page: Page) {
   await page.getByRole('button', { name: '화면 공유 시작', exact: true }).click()
   await expect(page.getByText('화면 공유 중', { exact: true })).toBeVisible()
-  await expect.poll(() => page.locator('video').evaluate(video => (video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2)
+  await expect.poll(() => page.locator('video.screen-video').evaluate(video => (video as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2)
 }
 
 async function changeFrame(page: Page, color = '#ffffff') {
@@ -1512,5 +1512,58 @@ for(const captureScale of[1,2]){
     expect(await page.evaluate(()=>window.__spoken!.filter(u=>u.text==='버프 끝나가요').length)).toBe(1)
     await page.getByRole('button',{name:'공유 종료',exact:true}).click()
     await expect(union.locator('.timer-digits')).toHaveText('--:--')
+  })
+}
+
+for(const warnBeforeSec of [10,0]){
+  test(`recorded Union fade and removal produce one ${warnBeforeSec}-second alert`,async({page})=>{
+    test.setTimeout(45000)
+    await mockCapture(page)
+    await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{
+      key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,soundEnabled:false,monitors:[
+        ...DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false})),
+        {id:'union-disappearance',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,
+          roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec},
+      ]},
+    })
+    await page.goto('/')
+    await beginCapture(page)
+    await page.evaluate(async()=>{
+      const {canvas,track}=window.__capture!,ctx=canvas.getContext('2d')!
+      const video=document.createElement('video')
+      video.id='union-disappearance-video'
+      video.hidden=true
+      document.body.append(video)
+      video.src='/tests/fixtures/buff-union-disappearance.webm';video.muted=true
+      canvas.width=1376;canvas.height=776
+      await video.play()
+      await new Promise<void>(resolve=>video.requestVideoFrameCallback(()=>resolve()))
+      video.pause()
+      function draw(){
+        ctx.fillStyle='#151e19';ctx.fillRect(0,0,canvas.width,canvas.height)
+        ctx.drawImage(video,932,0)
+        track.requestFrame?.()
+        if(!video.ended)requestAnimationFrame(draw)
+      }
+      draw()
+    })
+    const union=card(page,'유니온의 부')
+    const video=page.locator('#union-disappearance-video')
+    await expect(union).toContainText('최근 시간: 17초',{timeout:13000})
+    await video.evaluate(el=>(el as HTMLVideoElement).play())
+    const warnings=page.locator('.activity-row').filter({hasText:'유니온의 부 곧 종료됩니다.'})
+    const endings=page.locator('.activity-row').filter({hasText:'유니온의 부 종료를 확인했습니다.'})
+    if(warnBeforeSec===10){
+      await expect(warnings).toHaveCount(1,{timeout:13000})
+    }
+    await expect(union).toContainText('아이콘이 사라지는지 확인 중',{timeout:16000})
+    await expect(endings).toHaveCount(0)
+    await expect(union).toContainText('유니온의 부 종료 확인',{timeout:14000})
+    expect(await video.evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(20.2)
+    await expect(warnings).toHaveCount(warnBeforeSec===10?1:0)
+    await expect(endings).toHaveCount(warnBeforeSec===0?1:0)
+    await expect.poll(()=>video.evaluate(el=>(el as HTMLVideoElement).ended)).toBe(true)
+    await expect(warnings).toHaveCount(warnBeforeSec===10?1:0)
+    await expect(endings).toHaveCount(warnBeforeSec===0?1:0)
   })
 }
