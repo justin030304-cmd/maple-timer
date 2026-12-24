@@ -111,10 +111,11 @@ function prepareSearch(frame:PixelFrame,templates:PixelFrame,tile:number){
   return {brightness,neutral,color,patches}
 }
 
-const BUFF_SIZES=[32,20,24,28,30,34,36,38,40,42,44,45,46,48,52,56,60,64]
-// At small scales a one-pixel rounding difference can move the bottle edge
-// completely off its outline. Cover the intervening sizes below 32px.
-const POTION_SIZES=[...BUFF_SIZES,27,29,31]
+// Try native size first. On small resized icons even a one-pixel gap in
+// the search can miss both edges, so cover every size from 27 to 46.
+const BUFF_SIZES=[
+  32,20,24,27,28,29,30,31,33,34,35,36,37,38,39,40,41,42,43,44,45,46,48,52,56,60,64,
+]
 
 /** A global shortlist can fill up with lookalikes in a wide capture. Check
  * every location with sparse samples, then use the same full identity tests
@@ -128,7 +129,7 @@ export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTar
     const {xs,ys,minimum}=capPalette[tile]
     const values=new Float32Array(capPoints.length)
     let best:BuffMatch|null=null
-    for(const size of tile===1?BUFF_SIZES:POTION_SIZES){
+    for(const size of BUFF_SIZES){
       if(size>frame.width||size>frame.height)continue
       const offset=(x:number,y:number)=>Math.floor(y*size)*frame.width+Math.floor(x*size)
       const nw=offset(.1,.1),ne=offset(.9,.1),sw=offset(.1,.9),se=offset(.9,.9)
@@ -228,11 +229,23 @@ export function verifyBuffEdges(frame:PixelFrame,templates:PixelFrame,match:Buff
 /** Recheck nearby slots after a row reorder before running a full-frame search.
  * Every candidate must pass the same current-frame identity gates. */
 export function relocateBuff(frame:PixelFrame,templates:PixelFrame,previous:BuffMatch):BuffMatch|null{
-  const {x:ox,y:oy,size,target}=previous,tile=target==='potion'?0:1
+  const {x:ox,y:oy,size:side,target}=previous,tile=target==='potion'?0:1
   let best:BuffMatch|null=null
-  for(let y=Math.max(0,oy-size*2);y<=Math.min(frame.height-size,oy+size*2);y++)for(let x=Math.max(0,ox-size);x<=Math.min(frame.width-size,ox+size);x++){
-    const score=identityScore(frame,templates,tile,x,y,size)
-    if(score>0&&(!best||score>best.score))best={target,x,y,size,score}
+  function search(size:number,cx:number,cy:number,rx:number,ry:number){
+    const right=Math.min(frame.width-size,cx+rx),bottom=Math.min(frame.height-size,cy+ry)
+    for(let y=Math.max(0,cy-ry);y<=bottom;y++)for(let x=Math.max(0,cx-rx);x<=right;x++){
+      const score=identityScore(frame,templates,tile,x,y,size)
+      if(score>0&&(!best||score>best.score))best={target,x,y,size,score}
+    }
+  }
+  search(side,ox,oy,side,side*2)
+  // The same icon can round to a different size after moving one row.
+  // Only check adjacent sizes near the expected slots on the main thread.
+  if(!best)for(const size of [side-1,side+1]){
+    if(!BUFF_SIZES.includes(size))continue
+    for(let row=-2;row<=2;row++)for(let col=-1;col<=1;col++){
+      search(size,ox+col*side,oy+row*side,2,2)
+    }
   }
   return best
 }
@@ -363,16 +376,35 @@ export function recognizeBuffTime(frame:PixelFrame,match:BuffTimeRegion,models:D
   const evidence:{colon:boolean;rawColon?:boolean}={colon:false}
   const direct=readBuffTimeAtBox(frame,match,models,95,evidence)
   if(direct&&(direct.format==='minutes-seconds'||match.size>36&&!match.target))return direct
-  if(hasWhiteMinuteLabel(frame,match)&&!evidence.rawColon)return null
+  const whiteMinutes=hasWhiteMinuteLabel(frame,match)
+  if(whiteMinutes&&!evidence.rawColon)return null
   const votes=new Map<string,{reading:BuffTimeReading;count:number}>()
   const thresholds=match.target?[75,85,95,105,115,125,135,145,155]:[95,125,155]
-  for(const textBand of match.size<=36||match.target?[false,true]:[false])for(const threshold of thresholds)for(const dy of [0,-1,1,-2,2]){
-    const shifted={...match,y:match.y+dy}
-    if(shifted.y<0||shifted.y+shifted.size>frame.height)continue
-    const reading=readBuffTimeAtBox(frame,shifted,models,threshold,evidence,textBand)
-    if(!reading)continue
-    const key=`${reading.format}:${reading.seconds}`,old=votes.get(key)
-    votes.set(key,{reading:old&&old.reading.score>reading.score?old.reading:reading,count:(old?.count??0)+1})
+  const bands=match.size<=36||match.target?[false,true]:[false]
+  function collectVotes(x:number,levels?:Set<number>){
+    if(x<0||x+match.size>frame.width)return
+    // Retry on each axis separately. A faded icon with no digits should
+    // not trigger a full grid of horizontal and vertical offsets.
+    const vertical=x===match.x?[0,-1,1,-2,2]:[0]
+    for(const textBand of bands)for(const threshold of thresholds)for(const dy of vertical){
+      const shifted={...match,x,y:match.y+dy}
+      if(shifted.y<0||shifted.y+shifted.size>frame.height)continue
+      const reading=readBuffTimeAtBox(frame,shifted,models,threshold,evidence,textBand)
+      if(!reading)continue
+      const key=`${reading.format}:${reading.seconds}`,old=votes.get(key)
+      votes.set(key,{reading:old&&old.reading.score>reading.score?old.reading:reading,count:(old?.count??0)+1})
+      levels?.add(threshold)
+    }
+  }
+  collectVotes(match.x)
+  // A resized outline can be one pixel out of alignment with the text.
+  // Retry only a blank read, never override conflicting digits or minutes.
+  // Keep the verified slot fixed and require agreement across brightness levels.
+  if(match.target&&!votes.size&&!whiteMinutes&&!evidence.colon){
+    const levels=new Set<number>()
+    collectVotes(match.x-1,levels)
+    collectVotes(match.x+1,levels)
+    if(votes.size!==1||levels.size<2)return null
   }
   const readings=[...votes.values()]
   const clockEvidence=evidence.colon||readings.some(v=>v.reading.format==='minutes-seconds')
