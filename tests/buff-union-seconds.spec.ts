@@ -43,3 +43,33 @@ test('recorded sub-minute Union digits stay complete and drive one configured wa
   expect(result.out.some(row=>row.valid)).toBe(true)
   expect(result.alerts40).toHaveLength(1);expect(result.alerts10).toHaveLength(0)
 })
+
+test('small Union timer distinguishes the closed lower loop of 18 from 19', async ({ page }) => {
+  await page.goto('/')
+  const readings = await page.evaluate(async () => {
+    const { recognizeBuffTime } = await import('/src/lib/' + 'buffs.ts') as typeof import('../src/lib/buffs')
+    const { BUFF_DIGIT_MODEL } = await import('/src/lib/' + 'buffDigitModel.ts') as typeof import('../src/lib/buffDigitModel')
+    const video = document.createElement('video')
+    video.src = '/tests/fixtures/buff-union-ten-second.webm'
+    video.muted = true
+    await new Promise<void>(resolve => { video.onloadeddata = () => resolve() })
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    // The tracked slot moves one pixel as the overlaid digits change.
+    const seconds = []
+    for (const timestamp of [8.25, 8.75, 9.25, 9.75, 10.25]) {
+      await new Promise<void>(resolve => {
+        video.onseeked = () => resolve()
+        video.currentTime = timestamp
+      })
+      ctx.drawImage(video, 0, 0)
+      const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      const slot = { target: 'union-wealth' as const, x: 634, y: 143, size: 32 }
+      seconds.push(recognizeBuffTime(frame, slot, BUFF_DIGIT_MODEL)?.seconds)
+    }
+    return seconds
+  })
+  expect(readings).toEqual([19, 19, 18, 18, 17])
+})

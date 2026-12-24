@@ -10,39 +10,43 @@ export interface BuffMatch { target: BuffTarget; x:number; y:number; size:number
 const positiveTiles=(tile:number)=>tile===0?[0,6]:[1,7,8,9,10]
 const negativeTiles=(tile:number)=>tile===0?[2]:[3,4,5]
 const luma=(data:Uint8ClampedArray,index:number)=>(data[index]+data[index+1]*2+data[index+2])/4
-function neutralFrame(frame:PixelFrame,x:number,y:number,size:number,coarse=false):boolean{
+const neutralPixel=(r:number,g:number,b:number)=>{
+  const low=Math.min(r,g,b)
+  return low>=65&&Math.max(r,g,b)-low<85
+}
+const capColor=(tile:number,r:number,g:number,b:number)=>tile===0
+  ? g>r+6&&b>r+10&&g>b*.6&&b>g*.65&&Math.max(r,g,b)>40
+  : Math.min(r,g)>b+10&&Math.max(r,g)>80
+const capPalette=[
+  {xs:[.1,.15,.2,.25,.3],ys:[.08,.13,.18,.23,.28],minimum:4},
+  {xs:[.2,.35,.5,.65,.8],ys:[.1,.17,.24],minimum:3},
+]
+function neutralFrame(frame:PixelFrame,x:number,y:number,size:number):boolean{
   let count=0
   for(const [px,py] of [[.1,.1],[.9,.1],[.9,.9],[.1,.9]]){
     const i=((y+Math.floor(py*size))*frame.width+x+Math.floor(px*size))*4
-    const low=Math.min(frame.data[i],frame.data[i+1],frame.data[i+2]),high=Math.max(frame.data[i],frame.data[i+1],frame.data[i+2])
-    if(low>=65&&high-low<85)count++
+    if(neutralPixel(frame.data[i],frame.data[i+1],frame.data[i+2]))count++
   }
-  return count>=(coarse?1:2)
+  return count>=2
 }
-function paletteMatches(frame:PixelFrame,tile:number,x:number,y:number,size:number,coarse=false):boolean{
-  let count=0
-  if(tile===0){
-    for(const py of [.08,.13,.18,.23,.28])for(const px of [.1,.15,.2,.25,.3]){
-      const i=((y+Math.floor(py*size))*frame.width+x+Math.floor(px*size))*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
-      if(g>r+6&&b>r+10&&g>b*.6&&b>g*.65&&Math.max(r,g,b)>40)count++
-    }
-    if(count<(coarse?2:4))return false
-    count=0
-    for(const py of [.73,.77,.81,.85,.89])for(const px of [.48,.56,.64,.72,.8,.88]){
-      const i=((y+Math.floor(py*size))*frame.width+x+Math.floor(px*size))*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
-      if(Math.min(r,g)>b+8&&Math.max(r,g)>55)count++
-    }
-    return count>=(coarse?1:2)
-  }
-  let redMinusGreen=0
-  for(const py of [.1,.17,.24])for(const px of [.2,.35,.5,.65,.8]){
+function paletteMatches(frame:PixelFrame,tile:number,x:number,y:number,size:number):boolean{
+  const {xs,ys,minimum}=capPalette[tile]
+  let count=0,redMinusGreen=0
+  for(const py of ys)for(const px of xs){
     const i=((y+Math.floor(py*size))*frame.width+x+Math.floor(px*size))*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
-    if(Math.min(r,g)>b+10&&Math.max(r,g)>80)count++
+    if(capColor(tile,r,g,b))count++
     redMinusGreen+=r-g
   }
+  if(count<minimum)return false
   // Yellow-green also passes the gold brightness check. The neighboring green
   // Union icon has a consistently greener cap, even under a yellow timer.
-  return count>=(coarse?1:3)&&redMinusGreen>=(coarse?-300:-180)
+  if(tile===1)return redMinusGreen>=-180
+  count=0
+  for(const py of [.73,.77,.81,.85,.89])for(const px of [.48,.56,.64,.72,.8,.88]){
+    const i=((y+Math.floor(py*size))*frame.width+x+Math.floor(px*size))*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
+    if(Math.min(r,g)>b+8&&Math.max(r,g)>55)count++
+  }
+  return count>=2
 }
 function patchCorrelation(frame:PixelFrame,templates:PixelFrame,tile:number,x:number,y:number,size:number,bottom:boolean,stride=1):number{
   let a=0,b=0,aa=0,bb=0,ab=0,n=0
@@ -53,26 +57,11 @@ function patchCorrelation(frame:PixelFrame,templates:PixelFrame,tile:number,x:nu
   }
   return (ab-a*b/n)/Math.sqrt(Math.max(.001,(aa-a*a/n)*(bb-b*b/n)))
 }
-function structuralClass(frame:PixelFrame,templates:PixelFrame,tiles:number[],x:number,y:number,size:number,stride=1){
+function structuralClass(frame:PixelFrame,templates:PixelFrame,tiles:number[],x:number,y:number,size:number){
   let best={top:-1,bottom:-1,score:-1}
   for(const tile of tiles)if((tile+1)*32<=templates.width){
-    const top=patchCorrelation(frame,templates,tile,x,y,size,false,stride),bottom=patchCorrelation(frame,templates,tile,x,y,size,true,stride),score=top*.6+bottom*.4
+    const top=patchCorrelation(frame,templates,tile,x,y,size,false),bottom=patchCorrelation(frame,templates,tile,x,y,size,true),score=top*.6+bottom*.4
     if(score>best.score)best={top,bottom,score}
-  }
-  return best
-}
-// Broad color agreement proposes locations only; final identity uses the
-// unobscured structural patches and rejects similar icons independently.
-function appearanceProposal(frame:PixelFrame,templates:PixelFrame,tiles:number[],x:number,y:number,size:number):number{
-  let best=0
-  for(const tile of tiles){
-    if((tile+1)*32>templates.width)continue
-    let error=0,n=0
-    for(const py of [4,10,20,27])for(const px of [4,10,16,22,27]){
-      const i=((y+Math.floor((py+.5)*size/32))*frame.width+x+Math.floor((px+.5)*size/32))*4,j=(py*templates.width+tile*32+px)*4
-      for(let c=0;c<3;c++){error+=Math.abs(frame.data[i+c]-templates.data[j+c]);n++}
-    }
-    best=Math.max(best,1-error/(n*255))
   }
   return best
 }
@@ -97,62 +86,82 @@ function identityScore(frame:PixelFrame,templates:PixelFrame,tile:number,x:numbe
   if(match.score-other.score<(tile===0?.008:shadedMatch?.12:.05))return 0
   return match.score
 }
-/** Keep adjacent peaks from consuming the crowded buff search budget. */
-function spreadProposals(items:{x:number;y:number;score:number}[],step:number){
-  const selected:typeof items=[]
-  items.sort((a,b)=>b.score-a.score)
-  for(const item of items){
-    if(selected.some(other=>Math.abs(item.x-other.x)<=step&&Math.abs(item.y-other.y)<=step))continue
-    selected.push(item)
-    if(selected.length===40)break
-  }
-  return selected
-}
-const BUFF_SIZES=[20,24,28,30,32,34,36,38,40,42,44,45,46,48,52,56,60,64]
-const UNION_SIZES=[32,...BUFF_SIZES.filter(size=>size!==32)]
+// Sample every third pixel of the same 32px cap used by patchCorrelation.
+const capPoints:{x:number;y:number}[]=[]
+for(let y=2;y<10;y+=3)for(let x=3;x<29;x+=3)capPoints.push({x,y})
 
-/** Search scale includes 60px icons produced by the 960px analysis resize. */
+/** Precompute pixel tests and zero-mean, unit-length cap templates once per
+ * search. Only the frame's contrast then needs normalizing at each location. */
+function prepareSearch(frame:PixelFrame,templates:PixelFrame,tile:number){
+  const brightness=new Uint16Array(frame.width*frame.height)
+  const neutral=new Uint8Array(brightness.length)
+  const color=new Uint8Array(brightness.length)
+  for(let pixel=0;pixel<brightness.length;pixel++){
+    const i=pixel*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
+    brightness[pixel]=r+2*g+b
+    neutral[pixel]=Number(neutralPixel(r,g,b))
+    color[pixel]=Number(capColor(tile,r,g,b))
+  }
+  const patches=positiveTiles(tile).filter(index=>(index+1)*32<=templates.width).map(index=>{
+    const samples=capPoints.map(({x,y})=>luma(templates.data,(y*templates.width+index*32+x)*4))
+    const mean=samples.reduce((a,b)=>a+b,0)/samples.length
+    const norm=Math.sqrt(samples.reduce((sum,value)=>sum+(value-mean)**2,0))
+    return {index,weights:Float32Array.from(samples,v=>(v-mean)/(norm||1))}
+  })
+  return {brightness,neutral,color,patches}
+}
+
+const BUFF_SIZES=[32,20,24,28,30,34,36,38,40,42,44,45,46,48,52,56,60,64]
+// At small scales a one-pixel rounding difference can move the bottle edge
+// completely off its outline. Cover the intervening sizes below 32px.
+const POTION_SIZES=[...BUFF_SIZES,27,29,31]
+
+/** A global shortlist can fill up with lookalikes in a wide capture. Check
+ * every location with sparse samples, then use the same full identity tests
+ * as live tracking. The timer itself never contributes to the search. */
 export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTarget[]=['potion','union-wealth']):BuffMatch[]{
   const result:BuffMatch[]=[]
-  for(let tile=0;tile<2;tile++){
-    if(!targets.includes(tile===0?'potion':'union-wealth'))continue
+  for(const target of ['potion','union-wealth'] as const){
+    if(!targets.includes(target))continue
+    const tile=target==='potion'?0:1
+    const {brightness,neutral,color,patches}=prepareSearch(frame,templates,tile)
+    const {xs,ys,minimum}=capPalette[tile]
+    const values=new Float32Array(capPoints.length)
     let best:BuffMatch|null=null
-    for(const size of tile===1?UNION_SIZES:BUFF_SIZES){
+    for(const size of tile===1?BUFF_SIZES:POTION_SIZES){
       if(size>frame.width||size>frame.height)continue
-      // At native 32px, a countdown can push the potion out of every coarse
-      // shortlist. Check this one scale densely; final identity gates stay equal.
-      if(tile===0&&size===32){
-        for(let y=0;y<=frame.height-size;y++)for(let x=0;x<=frame.width-size;x++){
+      const offset=(x:number,y:number)=>Math.floor(y*size)*frame.width+Math.floor(x*size)
+      const nw=offset(.1,.1),ne=offset(.9,.1),sw=offset(.1,.9),se=offset(.9,.9)
+      const palette=ys.flatMap(y=>xs.map(x=>offset(x,y)))
+      const cap=capPoints.map(({x,y})=>offset((x+.5)/32,(y+.5)/32))
+      for(let y=0;y<=frame.height-size;y++)for(let x=0;x<=frame.width-size;x++){
+        const start=y*frame.width+x
+        if(neutral[start+nw]+neutral[start+ne]+neutral[start+sw]+neutral[start+se]<2)continue
+        let colored=0
+        for(let i=0;i<palette.length&&colored<minimum;i++)colored+=color[start+palette[i]]
+        if(colored<minimum)continue
+        let total=0,squares=0
+        for(let i=0;i<cap.length;i++){
+          const value=brightness[start+cap[i]]
+          values[i]=value
+          total+=value
+          squares+=value*value
+        }
+        const variance=squares-total*total/cap.length
+        if(variance<=0)continue
+        const norm=Math.sqrt(variance)
+        for(const {index,weights} of patches){
+          let dot=0
+          for(let i=0;i<weights.length;i++)dot+=values[i]*weights[i]
+          const top=dot/norm
+          if(top<.45)continue
+          const bottom=patchCorrelation(frame,templates,index,x,y,size,true,2)
+          if(top*.6+bottom*.4<.5)continue
           const score=identityScore(frame,templates,tile,x,y,size)
-          if(score>0&&(!best||score>best.score))best={target:'potion',x,y,size,score}
-        }
-        continue
-      }
-      const positives=positiveTiles(tile)
-      const step=Math.max(2,Math.round(size/(size>=48?16:8))),proposals:{x:number;y:number;score:number}[]=[],colorProposals:{x:number;y:number;score:number}[]=[]
-      for(let y=0;y<=frame.height-size;y+=step)for(let x=0;x<=frame.width-size;x+=step){
-        if(!neutralFrame(frame,x,y,size,true)||!paletteMatches(frame,tile,x,y,size,true))continue
-        const ranks=[(structuralClass(frame,templates,positives,x,y,size,3).score+1)/2,appearanceProposal(frame,templates,positives,x,y,size)]
-        for(const [index,list] of [proposals,colorProposals].entries()){
-          const value=ranks[index]
-          if(value>=.45)list.push({x,y,score:value})
+          if(score>0&&(!best||score>best.score))best={target,x,y,size,score}
+          break
         }
       }
-      const checked=new Set<number>()
-      const crowded=tile===1
-      const choose=(items:typeof proposals)=>crowded?spreadProposals(items,step):items.sort((a,b)=>b.score-a.score).slice(0,20)
-      const radius=crowded?step*2:step
-      for(const candidate of [...choose(proposals),...choose(colorProposals)])for(let dy=-radius;dy<=radius;dy++)for(let dx=-radius;dx<=radius;dx++){
-        const x=candidate.x+dx,y=candidate.y+dy
-        if(x<0||y<0||x+size>frame.width||y+size>frame.height)continue
-        const key=y*frame.width+x
-        if(checked.has(key))continue
-        checked.add(key)
-        const value=identityScore(frame,templates,tile,x,y,size)
-        if(value>0&&(!best||value>best.score))best={target:tile===0?'potion':'union-wealth',x,y,size,score:value}
-      }
-      // Check the native Union size first so a strong match can start the
-      // countdown without waiting for a sweep of every capture scale.
       if(tile===1&&size===32&&best&&best.score>=.9)break
     }
     if(best)result.push(best)
@@ -283,9 +292,13 @@ function readBuffTimeAtBox(frame:PixelFrame,match:BuffTimeRegion,models:DigitMod
     const gap=lower.y-upper.y
     const x=(upper.x+lower.x+upper.width/2+lower.width/2)/2,y=(upper.y+lower.y+upper.height/2+lower.height/2)/2
     const row=textBoxes.filter(box=>Math.abs(box.y+box.height/2-y)<=size*.13)
-    const clockLayout=row.some(box=>box.x+box.width<x)&&row.filter(box=>box.x>x).length>=2
+    // A centred m:ss or mm:ss label needs room for digits on both sides.
+    // A pair of dots on the rim can line up with unrelated icon artwork.
+    const clockLayout=x>=size*.25&&x<=size*.65&&row.some(box=>box.x+box.width<x)&&row.filter(box=>box.x>x).length>=2
     const pair=Math.abs((upper.x+upper.width/2)-(lower.x+lower.width/2))<=size*.04&&gap>=size*.07&&gap<=size*.2&&upper.y>=size*.33&&lower.y+lower.height<=size*.7
-    if(pair&&(!unionTimer||clockLayout)&&evidence)evidence.colon=true
+    // A broken yellow stroke can leave two dots inside a digit. Only let a
+    // separator veto other exposures when the surrounding digits form a clock.
+    if(pair&&(!match.target||clockLayout)&&evidence)evidence.colon=true
     return pair?[x]:[]
   }))
   if(separators.length&&evidence)evidence.rawColon=true
@@ -303,6 +316,9 @@ function readBuffTimeAtBox(frame:PixelFrame,match:BuffTimeRegion,models:DigitMod
       const centre=glyphs.reduce((sum,b)=>sum+b.y+b.height/2,0)/glyphs.length
       const row=textBoxes.filter(b=>Math.abs(b.y+b.height/2-centre)<=size*.13)
       if(row.some(box=>!glyphs.includes(box)))continue
+      // A lone digit sits in the middle. At high thresholds the other half
+      // of a two-digit timer can disappear completely, leaving e.g. 12 → 1.
+      if(glyphs.length===1&&Math.abs(glyphs[0].x+glyphs[0].width/2-w/2)>w*.095)continue
     }
     let text='',quality=1
     for(const box of glyphs){
@@ -312,6 +328,13 @@ function readBuffTimeAtBox(frame:PixelFrame,match:BuffTimeRegion,models:DigitMod
       for(const model of family){let error=0;for(let i=0;i<160;i++)error+=Math.abs(normalized[i]-model.mask[i]);const value=1-(error/160*.85+Math.min(1,Math.abs(box.width/box.height-model.aspect))*.15);scores.set(model.digit,Math.max(scores.get(model.digit)??0,value))}
       const ranked=[...scores].sort((a,b)=>b[1]-a[1])
       if(!ranked[0]||ranked[0][1]<.82||ranked[0][1]-(ranked[1]?.[1]??0)<.025){text='';break}
+      // On the Union timer an 8 can score as a 9 even with a continuous
+      // lower-left stroke (rows 10–12 of the 10×16 mask). Discard this vote
+      // and require other exposures to identify the digit independently.
+      if(unionTimer&&!separators.length&&ranked[0][0]==='9'&&normalized[101]&&normalized[111]&&normalized[121]){
+        text=''
+        break
+      }
       text+=ranked[0][0];quality=Math.min(quality,ranked[0][1])
     }
     if(!text)continue
@@ -339,7 +362,8 @@ export function recognizeBuffTime(frame:PixelFrame,match:BuffTimeRegion,models:D
   if(direct&&(direct.format==='minutes-seconds'||match.size>36&&!match.target))return direct
   if(hasWhiteMinuteLabel(frame,match)&&!evidence.rawColon)return null
   const votes=new Map<string,{reading:BuffTimeReading;count:number}>()
-  for(const textBand of match.size<=36||match.target?[false,true]:[false])for(const threshold of match.target?[95,105,115,125,155]:[95,125,155])for(const dy of [0,-1,1,-2,2]){
+  const thresholds=match.target?[75,85,95,105,115,125,135,145,155]:[95,125,155]
+  for(const textBand of match.size<=36||match.target?[false,true]:[false])for(const threshold of thresholds)for(const dy of [0,-1,1,-2,2]){
     const shifted={...match,y:match.y+dy}
     if(shifted.y<0||shifted.y+shifted.size>frame.height)continue
     const reading=readBuffTimeAtBox(frame,shifted,models,threshold,evidence,textBand)
@@ -347,15 +371,21 @@ export function recognizeBuffTime(frame:PixelFrame,match:BuffTimeRegion,models:D
     const key=`${reading.format}:${reading.seconds}`,old=votes.get(key)
     votes.set(key,{reading:old&&old.reading.score>reading.score?old.reading:reading,count:(old?.count??0)+1})
   }
-  const clockEvidence=evidence.colon||[...votes.values()].some(v=>v.reading.format==='minutes-seconds')
+  const readings=[...votes.values()]
+  const clockEvidence=evidence.colon||readings.some(v=>v.reading.format==='minutes-seconds')
   if(direct&&!clockEvidence&&!match.target)return direct
   // Captured seconds require agreement too: one threshold can confuse 7 with 2.
-  // Full-clock evidence rules out partial glyphs such as "1 second".
-  const agreed=[...votes.values()].filter(v=>v.count>=2&&(!clockEvidence||v.reading.format==='minutes-seconds')).sort((a,b)=>b.count-a.count||b.reading.score-a.reading.score)
+  // Prefer the complete layout across exposures. A partial 8 from 18 can
+  // score perfectly on its own when the thin leading 1 disappears.
+  const twoDigits=match.target&&readings.some(v=>v.count>=2&&v.reading.seconds>=10)
+  const complete=readings.filter(({reading})=>clockEvidence
+    ? reading.format==='minutes-seconds'
+    : !twoDigits||reading.seconds>=10)
+  const agreed=complete.filter(v=>v.count>=2).sort((a,b)=>b.count-a.count||b.reading.score-a.reading.score)
   const selected=agreed.length===1||agreed.length>1&&agreed[0].count>agreed[1].count?agreed[0].reading:null
   // Repeated shifts of one weak potion glyph must not outvote a stronger,
   // conflicting shape. Hold this frame and wait for the next real observation.
-  if(match.target==='potion'&&selected?.format==='seconds'&&[...votes.values()].some(v=>v.reading.seconds!==selected.seconds&&v.reading.score>selected.score))return null
+  if(match.target==='potion'&&selected?.format==='seconds'&&complete.some(v=>v.reading.seconds!==selected.seconds&&v.reading.score>selected.score))return null
   return selected
 }
 /** Compatibility entry point: a colon clock must never become an integer such as 920. */

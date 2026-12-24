@@ -1070,6 +1070,36 @@ test('two tracked buffs group into one ten-second alert and losing the shared so
   await expect(grouped).toHaveCount(1)
 })
 
+test('potion detection recovers from a failed buff worker without restarting sharing', async ({ page }) => {
+  await mockCapture(page)
+  await page.addInitScript(({ key, settings }) => localStorage.setItem(key, JSON.stringify({ version: 1, settings })), {
+    key: SETTINGS_KEY,
+    settings: { ...DEFAULT_SETTINGS, soundEnabled: false, monitors: [
+      ...DEFAULT_SETTINGS.monitors.map(m => ({ ...m, enabled: false })),
+      { id: 'potion-retry', name: '비약', kind: 'buff', buffTarget: 'potion', enabled: true,
+        roi: { x: .5, y: 0, width: .5, height: .5 }, durationSec: 60, warnBeforeSec: 10 },
+    ] },
+  })
+  await page.route('**/buffWorker.ts*', route => route.abort(), { times: 1 })
+  await page.goto('/')
+  await beginCapture(page)
+  const potion = card(page, '비약')
+  await expect(potion).toContainText('분석 실패 · 알림 보류')
+  await page.evaluate(async () => {
+    const { canvas, track } = window.__capture!
+    const image = new Image()
+    image.src = '/tests/fixtures/buff-potion-seconds.png'
+    await image.decode()
+    canvas.width = 1376
+    canvas.height = 776
+    canvas.getContext('2d')!.drawImage(image, 0, 0, 688, 388, 688, 0, 688, 388)
+    track.requestFrame?.()
+  })
+  await expect(potion.locator('.timer-digits')).toHaveText('29초', { timeout: 10_000 })
+  await expect(page.locator('.activity-row').filter({ hasText: '곧 종료됩니다.' })).toHaveCount(0)
+  await page.getByRole('button', { name: '공유 종료', exact: true }).click()
+})
+
 test('recorded yellow mm:ss overlays identify the potion and exclude a different emblem',async({page})=>{
   await mockCapture(page);await mockSpeech(page)
   await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})

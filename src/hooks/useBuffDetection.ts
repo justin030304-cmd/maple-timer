@@ -20,32 +20,40 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
     let disposed=false
     const timers=new Map<string,ReturnType<typeof setTimeout>>()
     const workers=new Map<string,Worker>()
-    const workerErrors=new Map<string,string>()
     const {clocks,notified,history}=session.current
     const positions:Record<string,BuffMatch|undefined>={}
     const identities:Record<string,BuffIdentity>={}
     const unionEndings=new Map<string,{expiresAt:number;fadedFrames:number}>()
-    const unionLocalMisses=new Map<string,number>()
-    const unionInitialSearches=new Set<string>()
+    const localMisses=new Map<string,number>()
+    const initialSearches=new Set<string>()
     const crop=document.createElement('canvas'),ctx=crop.getContext('2d',{willReadFrequently:true})!
     let requestId=0
     const pending=new Map<number,{owner:string;resolve:(matches:BuffMatch[])=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>()
-    const workerFor=(owner:string)=>{
-      let worker=workers.get(owner)
-      if(worker)return worker
-      worker=new Worker(new URL('../lib/buffWorker.ts',import.meta.url),{type:'module'});workers.set(owner,worker)
-      worker.onmessage=event=>{const job=pending.get(event.data.id);if(!job)return;pending.delete(event.data.id);clearTimeout(job.timer);if(event.data.error)job.reject(new Error(event.data.error));else job.resolve(event.data.matches)}
-      worker.onerror=()=>{
-        const message='버프 분석기가 중단되었습니다. 모듈을 껐다 다시 켜 주세요.';workerErrors.set(owner,message)
-        for(const [id,job] of pending)if(job.owner===owner){clearTimeout(job.timer);job.reject(new Error(message));pending.delete(id)}
+    // A stalled search must not disable this monitor for the rest of a share.
+    // Invalidate the failed frame and let the next sample start a fresh worker.
+    const stopWorker=(owner:string,worker:Worker,message:string)=>{
+      if(workers.get(owner)!==worker)return
+      workers.delete(owner)
+      worker.terminate()
+      for(const [id,job] of pending)if(job.owner===owner){
+        clearTimeout(job.timer)
+        pending.delete(id)
+        job.reject(new Error(message))
       }
+    }
+    const workerFor=(owner:string)=>{
+      const active=workers.get(owner)
+      if(active)return active
+      const worker=new Worker(new URL('../lib/buffWorker.ts',import.meta.url),{type:'module'})
+      workers.set(owner,worker)
+      worker.onmessage=event=>{const job=pending.get(event.data.id);if(!job)return;pending.delete(event.data.id);clearTimeout(job.timer);if(event.data.error)job.reject(new Error(event.data.error));else job.resolve(event.data.matches)}
+      worker.onerror=()=>stopWorker(owner,worker,'버프 분석기가 중단되어 다시 시도합니다.')
       return worker
     }
     const parse=(frame:ImageData,templates:ImageData,monitor:Monitor)=>new Promise<BuffMatch[]>((resolve,reject)=>{
-      const error=workerErrors.get(monitor.id);if(error){reject(new Error(error));return}
       const worker=workerFor(monitor.id),id=++requestId
       pending.set(id,{owner:monitor.id,resolve,reject,timer:setTimeout(()=>{
-        pending.delete(id);const message='버프 분석 시간이 초과되었습니다. 영역을 좁히고 모듈을 껐다 다시 켜 주세요.';workerErrors.set(monitor.id,message);worker.terminate();reject(new Error(message))
+        stopWorker(monitor.id,worker,'버프 분석 시간이 초과되어 다시 시도합니다. 반복되면 영역을 좁혀 주세요.')
       },15000)})
       worker.postMessage({id,frame,templates,targets:[monitor.buffTarget!]})
     })
@@ -73,12 +81,12 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
         let found=positions[monitor.id]
         if(found&&!verifyBuffEdges(image,templates,found))found=relocateBuff(image,templates,found)??undefined
         if(!found){
-          const misses=unionLocalMisses.get(monitor.id)??0
+          const misses=localMisses.get(monitor.id)??0
           const fadeFrames=unionEndings.get(monitor.id)?.fadedFrames??0
-          if(monitor.buffTarget==='union-wealth'&&positions[monitor.id]&&identities[monitor.id]?.frames>=2&&misses<2&&fadeFrames<2){
+          if(positions[monitor.id]&&identities[monitor.id]?.frames>=2&&misses<2&&fadeFrames<2){
             // Give a verified slot a short fresh-frame retry before an expensive
             // sweep. Effects behind the dim icon can briefly obscure its edges.
-            unionLocalMisses.set(monitor.id,misses+1)
+            localMisses.set(monitor.id,misses+1)
             const held=advanceBuffClock(previous,null,now);clocks[monitor.id]=held
             setObservations(current=>({...current,[monitor.id]:{clock:held,detail:'대상 아이콘 재확인 중 · 알림 보류',score:null,number:null,candidate:null}}))
             timers.set(monitor.id,setTimeout(()=>void sample(templates,original),250))
@@ -91,13 +99,13 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
           const matches=await parse(image,templates,monitor)
           if(disposed)return
           found=matches.find(match=>match.target===monitor.buffTarget)
-          if(monitor.buffTarget==='union-wealth'&&!unionInitialSearches.has(monitor.id)){
+          if(!initialSearches.has(monitor.id)){
             // Sharing can first deliver a blank frame while the game feed starts.
-            unionInitialSearches.add(monitor.id)
+            initialSearches.add(monitor.id)
             retryInitialSearch=!found
           }
         }
-        unionLocalMisses.delete(monitor.id)
+        localMisses.delete(monitor.id)
         positions[monitor.id]=found
         const identity=advanceBuffIdentity(identities[monitor.id]??{candidate:null,frames:0},found??null);identities[monitor.id]=identity
         const confirmed=identity.frames>=2
@@ -142,7 +150,8 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
         ended=false
         identities[monitor.id]={candidate:null,frames:0}
         unionEndings.delete(monitor.id)
-        unionLocalMisses.delete(monitor.id)
+        localMisses.delete(monitor.id)
+        positions[monitor.id]=undefined
         clocks[monitor.id]=advanceBuffClock(previous,null,now)
         next[monitor.id]={clock:clocks[monitor.id],detail:'분석 실패 · 알림 보류',score:null,number:null,candidate:null,error:error instanceof Error?error.message:'버프 인식 실패'}
       }
