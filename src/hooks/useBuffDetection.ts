@@ -82,14 +82,15 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
         if(found&&!verifyBuffEdges(image,templates,found))found=relocateBuff(image,templates,found)??undefined
         if(!found){
           const misses=localMisses.get(monitor.id)??0
-          const fadeFrames=unionEndings.get(monitor.id)?.fadedFrames??0
-          if(positions[monitor.id]&&identities[monitor.id]?.frames>=2&&misses<2&&fadeFrames<2){
-            // Give a verified slot a short fresh-frame retry before an expensive
-            // sweep. Effects behind the dim icon can briefly obscure its edges.
+          const checkingRemoval=(unionEndings.get(monitor.id)?.fadedFrames??0)>=2
+          if(positions[monitor.id]&&identities[monitor.id]?.frames>=2&&misses<(checkingRemoval?1:2)){
+            // A single frame of effects can hide a fading Union icon. Require
+            // a second miss before running the full removal check, but keep
+            // the retry short enough to catch a buff reapplied within 600ms.
             localMisses.set(monitor.id,misses+1)
             const held=advanceBuffClock(previous,null,now);clocks[monitor.id]=held
             setObservations(current=>({...current,[monitor.id]:{clock:held,detail:'대상 아이콘 재확인 중 · 알림 보류',score:null,number:null,candidate:null}}))
-            timers.set(monitor.id,setTimeout(()=>void sample(templates,original),250))
+            timers.set(monitor.id,setTimeout(()=>void sample(templates,original),checkingRemoval?150:250))
             return
           }
           // Other targets may finish while this full search is in flight.
@@ -167,7 +168,16 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
       const groups=clusterBuffAlerts(eligible.map(m=>({id:m.id,name:BUFF_NAMES[m.buffTarget!],expiresAt:clocks[m.id].expiresAt!,cycle:clocks[m.id].cycle,warnBeforeSec:m.warnBeforeSec})),alertNow,notified,3000,history)
       for(const group of groups)latest.current.onAlert(group.map(item=>latest.current.monitors.find(m=>m.id===item.id)!).filter(Boolean),ended?monitor.id:undefined)
       const fading=(unionEndings.get(monitor.id)?.fadedFrames??0)>0
-      timers.set(monitor.id,setTimeout(()=>void sample(templates,original),waitingForFrame||retryInitialSearch?250:fading?400:positions[monitor.id]?800:2500))
+      // Recheck a new candidate promptly so simultaneous countdowns can both
+      // establish two real decreases before the first warning falls due.
+      const firstMatch=identities[monitor.id]?.frames===1
+      const {clock}=next[monitor.id]
+      const confirming=clock.pendingEnd!==null&&!clock.valid
+      let delay=positions[monitor.id]?800:2500
+      if(waitingForFrame||retryInitialSearch||firstMatch)delay=250
+      else if(fading)delay=200
+      else if(positions[monitor.id]&&confirming)delay=400
+      timers.set(monitor.id,setTimeout(()=>void sample(templates,original),delay))
     }
     void(async()=>{
       try{

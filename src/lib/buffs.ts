@@ -188,8 +188,11 @@ export function advanceBuffClock(previous:BuffClock,seconds:number|null,now:numb
   const fresh=recent
   const consistent=fresh&&previous.pendingEnd!==null&&Math.abs(end-previous.pendingEnd)<=1800&&previous.lastNumber!==null&&seconds<=previous.lastNumber
   if(!consistent)return {...next,pendingEnd:end,lastNumber:seconds,drops:0}
-  next.pendingEnd=(previous.pendingEnd!+end)/2
-  next.drops=Math.min(2,previous.drops+Number(seconds<previous.lastNumber!))
+  // A repeated frame is not a new deadline. Averaging it on every poll lets
+  // a frozen zero drift forward until it looks like a fresh buff cycle.
+  const decreased=seconds<previous.lastNumber!
+  next.pendingEnd=decreased?(previous.pendingEnd!+end)/2:previous.pendingEnd!
+  next.drops=Math.min(2,previous.drops+Number(decreased))
   next.lastNumber=seconds
   if(next.drops>=2){
     next.valid=true

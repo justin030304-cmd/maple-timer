@@ -16,6 +16,22 @@ describe('buff seconds tracking',()=>{
   expect(state.valid).toBe(false)
   state=advanceBuffClock(state,25,60000);expect(state.valid).toBe(false)
  })
+ it('cannot rearm a finished countdown while the last frame stays at zero',()=>{
+  const sent=new Set<string>()
+  let state=advanceBuffClock(emptyBuffClock(),2,0)
+  state=advanceBuffClock(state,1,1000)
+  state=advanceBuffClock(state,0,2000)
+  expect(state.valid).toBe(true)
+  const alerts=[]
+  for(let now=2000;now<=18000;now+=800){
+   state=advanceBuffClock(state,0,now)
+   if(state.valid)alerts.push(...clusterBuffAlerts([item('potion',state.expiresAt!,state.cycle)],now,sent))
+  }
+  expect(alerts).toHaveLength(1)
+  expect(state.cycle).toBe(1)
+  expect(state.expiresAt).toBe(2000)
+  expect(state.valid).toBe(false)
+ })
  it('invalidates missing/stale frames and rejects speed changes without expiry alerts',()=>{
   let s=advanceBuffClock(emptyBuffClock(),30,0);s=advanceBuffClock(s,29,1000);s=advanceBuffClock(s,28,2000);expect(s.valid).toBe(true)
   expect(advanceBuffClock(s,null,3000).valid).toBe(false)
