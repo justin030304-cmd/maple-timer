@@ -1566,9 +1566,16 @@ for(const warnBeforeSec of [10,0]){
       document.body.append(video)
       video.src='/tests/fixtures/buff-union-disappearance.webm';video.muted=true
       canvas.width=1376;canvas.height=776
+      // Prime the video decoder, then seek to the middle of the brief 17s
+      // label. A busy browser may have played past it by the first callback.
       await video.play()
       await new Promise<void>(resolve=>video.requestVideoFrameCallback(()=>resolve()))
       video.pause()
+      await new Promise<void>((resolve,reject)=>{
+        video.onseeked=()=>resolve()
+        video.onerror=()=>reject(new Error('Could not load the Union removal clip'))
+        video.currentTime=.2
+      })
       function draw(){
         ctx.fillStyle='#151e19';ctx.fillRect(0,0,canvas.width,canvas.height)
         ctx.drawImage(video,932,0)
