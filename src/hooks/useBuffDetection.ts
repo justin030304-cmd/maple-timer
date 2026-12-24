@@ -22,7 +22,7 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
     const workers=new Map<string,Worker>()
     const {clocks,notified,history}=session.current
     const positions:Record<string,BuffMatch|undefined>={}
-    const identities:Record<string,BuffIdentity>={}
+    const identities:Record<string,BuffIdentity & {firstRead?:BuffClock}>={}
     const unionEndings=new Map<string,{expiresAt:number;fadedFrames:number}>()
     const localMisses=new Map<string,number>()
     const initialSearches=new Set<string>()
@@ -108,7 +108,9 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
         }
         localMisses.delete(monitor.id)
         positions[monitor.id]=found
-        const identity=advanceBuffIdentity(identities[monitor.id]??{candidate:null,frames:0},found??null);identities[monitor.id]=identity
+        const priorIdentity=identities[monitor.id]
+        const identity=advanceBuffIdentity(priorIdentity??{candidate:null,frames:0},found??null)
+        identities[monitor.id]=identity
         const confirmed=identity.frames>=2
         let number:number|null=null,time:BuffTimeReading|null=null,detail=found?'아이콘 확인 · 초 단위 숫자 대기':'대상 아이콘을 찾는 중'
         let whiteMinutes=false
@@ -121,8 +123,21 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
           // icon; a missing/replaced icon still forces a fresh search above.
           else detail='아이콘 확인 · 시간 판독 대기 · 알림 보류'
         }
-        if(!confirmed){number=null;time=null;if(found)detail='아이콘 후보 연속 확인 중 · 알림 보류'}
-        let clock=advanceBuffClock(previous,number,now)
+        // A full search may span a second. Save its first timestamped read
+        // privately until the very next frame confirms the same icon. Never
+        // publish a candidate clock or count it against an existing countdown.
+        let baseline=previous
+        if(!confirmed){
+          if(found&&number!==null&&number<=59&&previous.pendingEnd===null){
+            identities[monitor.id].firstRead=advanceBuffClock(previous,number,now)
+          }
+          number=null
+          time=null
+          if(found)detail='아이콘 후보 연속 확인 중 · 알림 보류'
+        }else if(number!==null&&priorIdentity?.firstRead){
+          baseline=priorIdentity.firstRead
+        }
+        let clock=advanceBuffClock(baseline,number,now)
         if(monitor.buffTarget==='union-wealth'){
           const ending=unionEndings.get(monitor.id)
           if(clock.valid&&clock.expiresAt!==null&&number!==null&&number<=8){
