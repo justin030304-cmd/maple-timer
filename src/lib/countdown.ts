@@ -3,7 +3,7 @@ import type { ROI } from '../types'
 import { COUNTDOWN_DIGITS, COUNTDOWN_HEADER } from './countdownModel'
 
 export interface CountdownBox { x:number; y:number; scale:number }
-export interface CountdownReading { seconds:number; box:CountdownBox; roi:ROI; score:number }
+export interface CountdownReading { seconds:number; wholeSeconds:boolean; box:CountdownBox; roi:ROI; score:number }
 const white=(f:PixelFrame,x:number,y:number)=>{
   x=Math.round(x);y=Math.round(y)
   if(x<0||y<0||x>=f.width||y>=f.height)return false
@@ -47,14 +47,17 @@ export function findCountdownBox(frame:PixelFrame,roi:ROI|null=null,cached?:Coun
   return best
 }
 
-/** Decimal seconds in this reference use seven-segment glyphs, not mm:ss. */
+/** The display counts seconds straight through 60, without a minutes field. */
 export function readCountdown(frame:PixelFrame,box:CountdownBox):CountdownReading|null{
   if(headerScore(frame,box)<(box.scale<1?.8:.85))return null
-  const w=84,h=32,mask:number[][]=[]
+  // Coordinates are relative to the clock label. A full-width tens digit
+  // starts at x=78. Starting at 86 clips the left strokes of 6, 8 and 9,
+  // so even a sequence of perfectly decreasing reads can be a minute early.
+  const left=70,w=170-left,h=32,mask:number[][]=[]
   for(let y=0;y<h;y++){
     const row:number[]=[]
     for(let x=0;x<w;x++){
-      const px=Math.round(box.x+(86+x)*box.scale),py=Math.round(box.y+(1+y)*box.scale)
+      const px=Math.round(box.x+(left+x)*box.scale),py=Math.round(box.y+(1+y)*box.scale)
       if(px<0||py<0||px>=frame.width||py>=frame.height){row.push(0);continue}
       const i=(py*frame.width+px)*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
       row.push(Number(Math.min(r,g)>145&&b<Math.min(r,g)+35&&Math.abs(r-g)<85))
@@ -69,6 +72,7 @@ export function readCountdown(frame:PixelFrame,box:CountdownBox):CountdownReadin
   let text='',quality=1
   for(const xs of groups){
     const ys=mask.flatMap((row,y)=>xs.some(x=>row[x])?[y]:[]),x=xs[0],y=ys[0],height=ys.at(-1)!-y+1,width=xs.length
+    if(x===0)return null // A clipped prefix is ambiguous.
     if(height<=8&&width<=8&&y>=23){text+='.';continue}
     if(height<21||width>20)return null
     const bits=Array.from({length:180},(_,i)=>mask[y+Math.min(height-1,Math.floor((Math.floor(i/10)+.5)*height/18))][x+Math.min(width-1,Math.floor((i%10+.5)*width/10))])
@@ -76,9 +80,13 @@ export function readCountdown(frame:PixelFrame,box:CountdownBox):CountdownReadin
     if(scores[0].score<.84||scores[0].score-scores[1].score<.025)return null
     text+=scores[0].digit;quality=Math.min(quality,scores[0].score)
   }
-  if(!/^\d{1,3}\.\d{2}$/.test(text))return null
+  // Accept a whole-second reading only at the units position. A stray
+  // fraction left visible by an overlay must never become a new timer.
+  const rightEdge=left+(groups.at(-1)?.at(-1)??-1)
+  const wholeSeconds=/^\d{1,3}$/.test(text)&&Math.abs(rightEdge-114)<=4
+  if(!wholeSeconds&&!/^\d{1,3}\.\d{2}$/.test(text))return null
   const seconds=Number(text),{scale}=box
-  return {seconds,box,score:quality,roi:{x:(box.x-8*scale)/frame.width,y:(box.y-8*scale)/frame.height,width:204*scale/frame.width,height:54*scale/frame.height}}
+  return {seconds,wholeSeconds,box,score:quality,roi:{x:(box.x-8*scale)/frame.width,y:(box.y-8*scale)/frame.height,width:204*scale/frame.width,height:54*scale/frame.height}}
 }
 
 export interface CountdownClock { expiresAt:number|null; lastReadAt:number|null; lastSeconds:number|null; pendingEnd:number|null; confirmations:number; valid:boolean; cycle:number; alerted:boolean }
@@ -86,10 +94,11 @@ export const emptyCountdownClock=():CountdownClock=>({expiresAt:null,lastReadAt:
 
 const END_TOLERANCE_MS = 650
 const FRAME_JITTER_MS = 150
+const TENS_JUMP_MS = 10_000 - END_TOLERANCE_MS
 
 // pendingEnd belongs to the current run of OCR readings. Only a confirmed run
 // can set expiresAt, which then keeps time independently of further samples.
-export function advanceCountdown(previous: CountdownClock, seconds: number | null, now: number): CountdownClock {
+export function advanceCountdown(previous: CountdownClock, seconds: number | null, now: number, wholeSeconds = false): CountdownClock {
   const deadline = previous.expiresAt
   const running = previous.valid && deadline !== null && now < deadline
   if (seconds === null) return { ...previous, valid: running, confirmations: 0, pendingEnd: null }
@@ -99,18 +108,31 @@ export function advanceCountdown(previous: CountdownClock, seconds: number | nul
 
   const end = now + Math.round(seconds * 1000)
   const gap = previous.lastReadAt === null ? Infinity : now - previous.lastReadAt
+  // A masked leading digit can produce several consistent, but much shorter,
+  // readings. Compare deadlines so a real 60s gap between frames is harmless.
+  // Retain this guard even if a duplicate frame temporarily paused the alarm.
+  if (deadline !== null && deadline - end >= TENS_JUMP_MS) {
+    return { ...previous, confirmations: 0, pendingEnd: null }
+  }
+  // Integer seconds naturally repeat at the 300ms sample rate. Measure from
+  // the first sighting and do not let repeated frames move the deadline.
+  if (wholeSeconds && previous.pendingEnd !== null && seconds === previous.lastSeconds && gap < 1000 + FRAME_JITTER_MS) {
+    return previous
+  }
   const consistent = gap < 2500 && previous.pendingEnd !== null &&
     Math.abs(end - previous.pendingEnd) < END_TOLERANCE_MS &&
     previous.lastSeconds !== null && seconds < previous.lastSeconds - .05
   const confirmations = consistent ? previous.confirmations + 1 : 0
   const sample = { lastReadAt: now, lastSeconds: seconds, pendingEnd: end, confirmations }
   if (confirmations < 2) {
-    // A single misread must not cancel the alarm. A frozen display or two
-    // readings contradicting the old deadline pause it until reconfirmation.
+    // Minor outliers need a second conflicting reading before we pause.
     const frozen = previous.pendingEnd !== null && seconds === previous.lastSeconds
     const conflict = deadline !== null && previous.pendingEnd !== null &&
       Math.abs(previous.pendingEnd - deadline) >= END_TOLERANCE_MS && Math.abs(end - deadline) >= END_TOLERANCE_MS
-    return { ...previous, ...sample, valid: running && !frozen && !conflict }
+    // If the leading digit reappears just before an alarm, suspend that alarm
+    // immediately rather than letting it fire during the confirmation window.
+    const longer = deadline !== null && end - deadline >= TENS_JUMP_MS
+    return { ...previous, ...sample, valid: running && !frozen && !conflict && !longer }
   }
 
   // Keep the existing timeout through normal frame jitter. Correct a drift

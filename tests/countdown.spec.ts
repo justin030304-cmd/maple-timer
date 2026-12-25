@@ -18,6 +18,53 @@ test('reads decimal seconds and locates the reference box automatically',async({
   expect(readings.map(r=>r.reading?.seconds)).toEqual([14.36,13.38,12.38,11.37,10.38,9.38,8.36,7.4,6.41,5.37,4.38,3.36])
 })
 
+test('keeps the full tens digit from 99 through 60 and warns only at the real four-second mark',async({page})=>{
+  await page.goto('/')
+  const result=await page.evaluate(async()=>{
+    const path='/src/lib/'+'countdown.ts'
+    const {findCountdownBox,readCountdown,advanceCountdown,emptyCountdownClock,takeCountdownAlert}=await import(path) as typeof import('../src/lib/countdown')
+    // The recording starts at 14s. Reuse its actual units glyphs in the
+    // tens slot, 20 pixels to the left, without changing the label or dot.
+    const digits=await Promise.all([5,4,3,12,11,10,9,8,7,6].map(async n=>{
+      const img=new Image()
+      img.src=`/tests/fixtures/countdown/${String(n).padStart(2,'0')}.png`
+      await img.decode()
+      return img
+    }))
+    const canvas=document.createElement('canvas')
+    canvas.width=300;canvas.height=110
+    const ctx=canvas.getContext('2d',{willReadFrequently:true})!
+    const frame=()=>ctx.getImageData(0,0,300,110)
+    ctx.drawImage(digits[3],0,0)
+    const box=findCountdownBox(frame(),{x:0,y:0,width:1,height:1})!
+    const read=(seconds:number,whole=false)=>{
+      ctx.drawImage(digits[3],0,0) // fixed .36 fraction
+      ctx.fillRect(120,45,whole?100:48,32)
+      if(seconds>=10)ctx.drawImage(digits[Math.floor(seconds/10)],147,45,19,32,127,45,19,32)
+      ctx.drawImage(digits[seconds%10],147,45,19,32,147,45,19,32)
+      return readCountdown(frame(),box)
+    }
+    const readings=[],alerts=[]
+    let clock=emptyCountdownClock()
+    for(let n=99;n>=0;n--){
+      const reading=read(n)
+      const now=(99-n)*1000
+      readings.push(reading?.seconds)
+      clock=advanceCountdown(clock,reading?.seconds??null,now)
+      if(takeCountdownAlert(clock,4,now+360))alerts.push(n)
+    }
+    const whole=[62,61,60,59].map(n=>read(n,true)?.seconds)
+    read(62)
+    ctx.fillRect(120,45,58,32)
+    const orphanFraction=readCountdown(frame(),box)
+    return {readings,alerts,whole,orphanFraction}
+  })
+  expect(result.readings).toEqual(Array.from({length:100},(_,i)=>(9936-i*100)/100))
+  expect(result.alerts).toEqual([4])
+  expect(result.whole).toEqual([62,61,60,59])
+  expect(result.orphanFraction).toBeNull()
+})
+
 type Playback={spoken:string[];spokenAt:number[];reference:HTMLVideoElement}
 async function installReference(page:Page,overlay=false){
   await page.addInitScript(overlay=>{

@@ -4,7 +4,7 @@ import { timerRuntime } from './engine'
 import type { Monitor } from '../types'
 const monitor:Monitor={id:'countdown',name:'남은시간',kind:'countdown',enabled:true,roi:null,durationSec:999,warnBeforeSec:10}
 function confirmed(start=12,now=0){let c=emptyCountdownClock();for(let i=0;i<3;i++)c=advanceCountdown(c,start-i*.3,now+i*300);return c}
-describe('observed decimal countdown',()=>{
+describe('observed booster countdown',()=>{
   it('requires two real decreases and never arms from a still screenshot',()=>{
     let c=emptyCountdownClock()
     for(let n=0;n<20;n++)c=advanceCountdown(c,5,n*300)
@@ -15,6 +15,56 @@ describe('observed decimal countdown',()=>{
     let c=confirmed()
     expect(takeCountdownAlert(c,10,600)).toBe(false)
     for(let t=900;t<=12300;t+=300){c=advanceCountdown(c,Math.max(0,12-t/1000),t);if(t===2100)expect(takeCountdownAlert(c,10,t)).toBe(true);else expect(takeCountdownAlert(c,10,t)).toBe(false)}
+  })
+  it('keeps the original deadline when the tens digit disappears across multiple frames',()=>{
+    let clock=confirmed(63)
+    for(let t=900;t<=3300;t+=300){
+      // A covered 6 makes 62.10, 61.80, ... look like a perfectly good 2.10, 1.80, ...
+      clock=advanceCountdown(clock,(t<3000?3:63)-t/1000,t)
+      expect(takeCountdownAlert(clock,4,t)).toBe(false)
+      expect(clock.expiresAt).toBe(63000)
+    }
+    for(const t of [3600,3900,4200])clock=advanceCountdown(clock,63-t/1000,t)
+    expect(clock).toMatchObject({cycle:1,valid:true,expiresAt:63000})
+    expect(takeCountdownAlert(clock,4,58999)).toBe(false)
+    expect(takeCountdownAlert(clock,4,59000)).toBe(true)
+    expect(takeCountdownAlert(clock,4,59300)).toBe(false)
+  })
+  it('suspends a short deadline as soon as a missing tens digit reappears',()=>{
+    for(const threshold of [0,4]){
+      const due=(6-threshold)*1000
+      let clock=advanceCountdown(confirmed(6),60+threshold+.1,due-100)
+      expect(takeCountdownAlert(clock,threshold,due)).toBe(false)
+      clock=advanceCountdown(clock,60+threshold-.2,due+200)
+      clock=advanceCountdown(clock,60+threshold-.5,due+500)
+      expect(clock).toMatchObject({valid:true,expiresAt:66000})
+      expect(takeCountdownAlert(clock,threshold,due+60000)).toBe(true)
+    }
+  })
+  it('rejects an early suffix after a pause but allows a real minute to elapse',()=>{
+    let clock=advanceCountdown(confirmed(64),63.4,900)
+    expect(clock.valid).toBe(false)
+    for(const t of [1200,1500,1800]){
+      clock=advanceCountdown(clock,4-t/1000,t)
+      expect(takeCountdownAlert(clock,4,t)).toBe(false)
+    }
+    for(const t of [59400,59700,60000])clock=advanceCountdown(clock,64-t/1000,t)
+    expect(clock.expiresAt).toBe(64000)
+    expect(takeCountdownAlert(clock,4,60000)).toBe(true)
+  })
+  it('handles whole seconds sampled several times per second, including 62 → 61 → 60 → 59',()=>{
+    let clock=emptyCountdownClock()
+    for(let t=0;t<62000;t+=250){
+      clock=advanceCountdown(clock,62-Math.floor(t/1000),t,true)
+      if(t>=2000)expect(clock).toMatchObject({valid:true,expiresAt:62000,cycle:1})
+      expect(takeCountdownAlert(clock,4,t)).toBe(t===58000)
+    }
+  })
+  it('does not confuse a frozen integer display with a running countdown',()=>{
+    let clock=emptyCountdownClock()
+    for(let t=0;t<=4000;t+=250)clock=advanceCountdown(clock,Math.max(6,8-Math.floor(t/1000)),t,true)
+    expect(clock.valid).toBe(false)
+    expect(takeCountdownAlert(clock,4,4000)).toBe(false)
   })
   it('preserves the one-shot latch through unreadable frames and recovery',()=>{
     let c=confirmed(9);expect(takeCountdownAlert(c,10,600)).toBe(true)
