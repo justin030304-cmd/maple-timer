@@ -26,16 +26,11 @@ describe('independent monitor audio', () => {
     const monitor = {...DEFAULT_SETTINGS.monitors[0],audio:{...defaultMonitorAudio('rune'),sound:'inherit' as const,volume:.4}}
     expect(resolveMonitorAudio({...DEFAULT_SETTINGS,volume:.5,voiceURI:'saved'},'event',monitor)).toMatchObject({volume:.2,voiceURI:'saved',text:'event'})
   })
-  it('scales only the speech cue from the combined volume, independently of standalone amplification', () => {
+  it('keeps speech volume independent of standalone bell amplification', () => {
     const monitor = { ...DEFAULT_SETTINGS.monitors[0], audio: { ...defaultMonitorAudio('rune'), volume: .5 } }
     const settings = { ...DEFAULT_SETTINGS, volume: .6, alertBoost: 4 }
-    const speech = resolveMonitorAudio(settings, 'event', monitor)
-    expect(speech.volume).toBeCloseTo(.3)
-    expect(speech.leadInVolume).toBeCloseTo(.3 * .35)
-    expect(resolveMonitorAudio({ ...settings, speechLeadInVolume: .2 }, 'event').leadInVolume).toBeCloseTo(.12)
-    expect(resolveMonitorAudio({ ...settings, speechLeadIn: false }, 'event')).toMatchObject({ volume: .6, leadInVolume: 0 })
-    expect(resolveMonitorAudio({ ...settings, volume: 0 }, 'event').leadInVolume).toBe(0)
-    expect(resolveMonitorAudio(settings, 'event', DEFAULT_SETTINGS.monitors[1])).toMatchObject({ sound: 'dingdong', volume: .6, leadInVolume: 0 })
+    expect(resolveMonitorAudio(settings, 'event', monitor)).toMatchObject({ sound: 'speech', volume: .3 })
+    expect(resolveMonitorAudio(settings, 'event', DEFAULT_SETTINGS.monitors[1])).toMatchObject({ sound: 'dingdong', volume: .6 })
   })
   it('bounds corrupt audio values and preserves explicit empty text for event messages', () => {
     expect(readMonitorAudio({sound:'garbage',volume:8,voiceURI:3,speechText:''},'rune')).toMatchObject({sound:'speech',volume:1,voiceURI:'',speechText:''})

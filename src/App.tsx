@@ -416,36 +416,9 @@ export default function App() {
         <label className="volume-label">알림 음량<span>{Math.round(settings.volume * 100)}%</span><div><VolumeX size={18} /><input type="range" min={0} max={1} step={.01} value={settings.volume} onChange={(event) => setSettings((current) => ({ ...current, volume: Number(event.target.value) }))} aria-label="알림 음량" /><Volume2 size={20} /></div></label>
         <label className="volume-label">벨소리 추가 증폭<span>{settings.alertBoost.toFixed(1)}×</span><div><Volume2 size={18} /><input type="range" min={1} max={4} step={.5} value={settings.alertBoost} onChange={event => { stopAudio(); setSettings(current => ({...current,alertBoost:Number(event.target.value)})); }} aria-label="벨소리 추가 증폭" /><Volume2 size={20} /></div></label>
         <p className="voice-help">기본 알림음과 띵동 벨소리를 단독으로 재생할 때만 증폭합니다.</p>
-        <div className="speech-cue">
-          <div className="speech-cue-heading">
-            <label className="speech-bell-option">
-              <input type="checkbox" checked={settings.speechLeadIn} onChange={event => {
-                const enabled = event.currentTarget.checked;
-                stopAudio();
-                setSettings(current => ({ ...current, speechLeadIn: enabled }));
-              }} />
-              음성 앞 알림음
-            </label>
-            <span>{settings.speechLeadIn ? `${Math.round(settings.speechLeadInVolume * 100)}%` : '꺼짐'}</span>
-          </div>
-          {settings.speechLeadIn && <div className="speech-cue-level">
-            <VolumeX size={18} />
-            <input type="range" min={0} max={1} step={.01} value={settings.speechLeadInVolume}
-              aria-label="음성 앞 알림음 크기" aria-valuetext={`${Math.round(settings.speechLeadInVolume * 100)}%`}
-              aria-describedby="speech-cue-help" onChange={event => {
-                const volume = event.currentTarget.valueAsNumber;
-                stopAudio();
-                setSettings(current => ({ ...current, speechLeadInVolume: volume }));
-              }} />
-            <Volume2 size={20} />
-          </div>}
-          <p className="voice-help" id="speech-cue-help">{settings.speechLeadIn
-            ? '말소리는 그대로 두고 앞의 ‘띠디딩’ 소리만 조절해요. 0%면 음성이 바로 나와요.'
-            : '앞 알림음 없이 음성이 바로 나와요.'}</p>
-        </div>
-        <div className="sound-test"><button className="button primary" disabled={testing} onClick={async () => { if (await preview()) notify('알림 소리 테스트를 요청했습니다. 선택한 목소리를 확인해 주세요.'); }}><Volume2 size={18} />{testing ? '음성 재생 대기 중…' : '알림 소리 테스트'}</button><span className={audioReady ? 'text-green' : ''}>{audioReady ? '소리 사용 준비 완료' : '한 번 눌러 소리를 허용해 주세요'}</span></div>
+        <div className="sound-test"><button className="button primary" disabled={testing} onClick={async () => { if (await preview()) notify('알림 소리 테스트를 요청했습니다. 선택한 목소리를 확인해 주세요.'); }}><Volume2 size={18} />{testing ? '음성 재생 대기 중…' : '알림 소리 테스트'}</button>{!voiceError && <span className={audioReady ? 'text-green' : ''}>{audioReady ? '소리 사용 준비 완료' : '한 번 눌러 소리를 허용해 주세요'}</span>}</div>
         {voiceError && <p role="status" className="voice-status">{voiceError}</p>}
-        <div className="setting-note"><Bell size={20} /><p>알림 내용을 선택한 목소리로 읽어드립니다. 한국어 음성이 없거나 재생에 실패하면 기본 알림음으로 대신 알립니다. 먼저 테스트 버튼을 눌러 소리를 허용해 주세요.</p></div>
+        <div className="setting-note"><Bell size={20} /><p>음성 알림은 선택한 목소리로 바로 읽어드려요. 음성 재생에 실패하면 화면에만 알림이 표시됩니다.</p></div>
         <p className="modal-footnote">음성은 브라우저·운영체제가 제공하며, 일부 음성은 온라인 서비스를 이용할 수 있습니다. 화면 영상은 전송하지 않습니다. 브라우저 종료·백그라운드·절전 상태에서는 알림이 중단되거나 지연될 수 있습니다.</p>
       </> : <>
         <p className="modal-description">Chrome에서 게임 화면을 연결해 시작하세요.</p>
@@ -461,7 +434,10 @@ export default function App() {
     <div className="audio-dock"><span className={`status-dot ${stream ? 'green' : ''}`} />{stream ? 'LIVE SESSION' : 'LOCAL WORKSPACE'}<span className="session-clock">{formatTime((now - sessionStarted.current) / 1000)}</span><button onClick={() => {
       if (!audioReady) { setSettings((current) => ({ ...current, soundEnabled: true })); void preview(); }
       else setSettings((current) => ({ ...current, soundEnabled: !current.soundEnabled }));
-    }} title={voiceError || '알림 소리 설정'} aria-label={!audioReady ? '소리 알림 활성화' : settings.soundEnabled ? '소리 끄기' : '소리 켜기'}>{settings.soundEnabled && audioReady ? <Volume2 size={17} /> : <VolumeX size={17} />}<span>{!audioReady ? '소리 활성화' : settings.soundEnabled ? voiceError && settings.notificationSound === 'speech' ? '기본 알림음' : '소리 켜짐' : '음소거'}</span></button></div>
+    }} title={voiceError || '알림 소리 설정'} aria-label={!settings.soundEnabled ? '소리 켜기' : !audioReady ? '소리 알림 활성화' : '소리 끄기'}>
+      {settings.soundEnabled && audioReady ? <Volume2 size={17} /> : <VolumeX size={17} />}
+      <span>{!settings.soundEnabled ? '음소거' : voiceError ? '음성 확인 필요' : audioReady ? '소리 켜짐' : '소리 활성화'}</span>
+    </button></div>
   </div>;
 }
 

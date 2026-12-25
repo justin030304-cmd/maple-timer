@@ -295,21 +295,23 @@ test('refreshes the voice list after delayed browser voice discovery', async ({ 
   expect(await page.evaluate(() => window.__spoken![0].voiceURI)).toBe('uri-sunhi')
 })
 
-test('missing Korean voices fall back to a usable chime without changing the saved speech choice', async ({ page }) => {
+test('missing Korean voices show an error without playing a bell or changing the saved choice', async ({ page }) => {
+  await trackBellNotes(page)
   await mockSpeech(page, true)
   await page.goto('/')
   await page.getByRole('button', { name: '알림 설정 열기', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '나에게 맞는 알림' })
   await dialog.getByRole('button', { name: '알림 소리 테스트', exact: true }).click()
   await expect(dialog.getByRole('status')).toContainText('사용 가능한 한국어 음성이 없습니다.')
-  await expect(dialog.getByText('소리 사용 준비 완료', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: '알림 소리 테스트', exact: true })).toBeEnabled()
-  await expect(page.locator('.audio-dock').getByRole('button', { name: '소리 끄기', exact: true })).toContainText('기본 알림음')
+  await expect(page.locator('.audio-dock')).toContainText('음성 확인 필요')
+  expect(await page.evaluate(() => window.__tones)).toEqual([])
   expect(await page.evaluate(() => window.__spoken!.length)).toBe(0)
   expect((await stored(page)).notificationSound).toBe('speech')
 })
 
-test('stalled speech falls back after its watchdog and muting cancels a later pending timeout', async ({ page }) => {
+test('stalled speech reports a visual error without a bell and muting cancels a later pending timeout', async ({ page }) => {
+  await trackBellNotes(page)
   await mockSpeech(page, false, true)
   await page.goto('/')
   await page.getByRole('button', { name: '알림 설정 열기', exact: true }).click()
@@ -320,8 +322,8 @@ test('stalled speech falls back after its watchdog and muting cancels a later pe
   const cancelBeforeWatchdog = await page.evaluate(() => window.__cancelCount!)
   await expect(dialog.getByRole('status')).toContainText('음성 알림이 시작되지 않았습니다.', { timeout: 12_000 })
   await expect(dialog.getByRole('button', { name: '알림 소리 테스트', exact: true })).toBeEnabled()
-  await expect(dialog.getByText('소리 사용 준비 완료', { exact: true })).toBeVisible()
-  await expect(page.locator('.audio-dock').getByRole('button', { name: '소리 끄기', exact: true })).toContainText('기본 알림음')
+  await expect(page.locator('.audio-dock')).toContainText('음성 확인 필요')
+  expect(await page.evaluate(() => window.__tones)).toEqual([])
   expect(await page.evaluate(() => window.__cancelCount!)).toBeGreaterThan(cancelBeforeWatchdog)
 
   // Voice discovery clears the old error; a later cancelled request must not revive it.
@@ -946,36 +948,35 @@ async function bellLevels(page: Page) {
   })
 }
 
-test('the speech cue has a separate level and zero starts speech immediately', async ({page}) => {
+test('speech starts directly without tones even with the legacy cue enabled at full volume', async ({ page }) => {
   await mockSpeech(page)
   await trackBellNotes(page)
+  await page.addInitScript(key => {
+    if (!localStorage.getItem(key)) {
+      localStorage.setItem(key, JSON.stringify({
+        version: 1, audioVolumeVersion: 1,
+        settings: { notificationSound: 'speech', volume: .6, alertBoost: 4, speechLeadIn: true, speechLeadInVolume: 1 },
+      }))
+    }
+  }, SETTINGS_KEY)
   await page.goto('/')
   const open = page.getByRole('button', { name: '알림 설정 열기', exact: true })
   const dialog = page.getByRole('dialog')
-  const cue = dialog.getByRole('slider', { name: '음성 앞 알림음 크기' })
-  const preview = dialog.getByRole('button', { name: '알림 소리 테스트', exact: true })
-  await open.click()
-  await expect(cue).toHaveValue('0.35')
-  await dialog.getByLabel('알림 음량', { exact: true }).fill('0.6')
-  await dialog.getByLabel('벨소리 추가 증폭', { exact: true }).fill('4')
-  await preview.click()
-  await expect.poll(() => page.evaluate(() => window.__spoken!.length)).toBe(1)
-  expect((await bellLevels(page)).boost).toBe(1)
-  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .6 * .35)
-  expect(await page.evaluate(() => window.__spoken![0].volume)).toBe(.6)
-  await cue.fill('0.2')
-  await page.reload()
-  await open.click()
-  await expect(cue).toHaveValue('0.2')
-  await preview.click()
-  await expect.poll(() => page.evaluate(() => window.__spoken!.length)).toBe(1)
-  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .6 * .2)
-  expect(await page.evaluate(() => window.__spoken![0].volume)).toBe(.6)
-  await cue.fill('0')
-  await page.evaluate(() => { window.__tones = [] })
-  await preview.click()
-  expect(await page.evaluate(() => window.__spoken!.length)).toBe(2)
-  expect(await page.evaluate(() => window.__tones)).toEqual([])
+  for (const reload of [false, true]) {
+    if (reload) await page.reload()
+    await open.click()
+    await expect(dialog.getByText(/음성 앞 알림음/)).toHaveCount(0)
+    const preview = dialog.getByRole('button', { name: '알림 소리 테스트', exact: true })
+    // Check the same click task, before a delayed callback could run.
+    const spoken = await preview.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      return window.__spoken
+    })
+    expect(spoken).toMatchObject([{ volume: .6 }])
+    expect(await page.evaluate(() => window.__tones)).toEqual([])
+    expect(await stored(page)).not.toHaveProperty('speechLeadIn')
+    expect(await stored(page)).not.toHaveProperty('speechLeadInVolume')
+  }
 })
 
 test('independent sound settings preview the requested female rune phrase and two-note EXP bell and persist', async ({page}) => {
@@ -989,9 +990,7 @@ test('independent sound settings preview the requested female rune phrase and tw
   await rune.getByRole('button',{name:'소리 미리 듣기',exact:true}).click()
   await expect.poll(()=>page.evaluate(()=>window.__spoken!.length)).toBe(1)
   expect(await page.evaluate(()=>window.__spoken![0])).toMatchObject({text:'룬 떳어요',voiceURI:'uri-sunhi'})
-  expect(await page.evaluate(()=>window.__tones)).toEqual([659.25,880,Math.fround(987.77)])
-  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .35)
-  await page.evaluate(()=>{window.__tones=[];window.__gainStages=[]})
+  expect(await page.evaluate(()=>window.__tones)).toEqual([])
   await exp.locator('.monitor-name').click()
   await expect(exp.getByLabel('경험치 변화 알림 소리',{exact:true})).toHaveValue('dingdong')
   await exp.getByRole('button',{name:'소리 미리 듣기',exact:true}).click()
@@ -1036,12 +1035,10 @@ test('real detections use rune speech and EXP dingdong independently and master 
   })
   await expect.poll(()=>page.evaluate(()=>window.__spoken!.length)).toBe(1)
   expect(await page.evaluate(()=>window.__spoken![0])).toMatchObject({text:'룬 떳어요',voiceURI:'uri-sunhi'})
-  expect((await bellLevels(page)).boost).toBe(1)
-  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .35)
+  expect(await page.evaluate(()=>window.__tones)).toEqual([])
   const exp=card(page,'경험치 변화')
   await expect(exp.getByText('알림 발생',{exact:true})).toBeVisible({timeout:9000})
-  await expect.poll(()=>page.evaluate(()=>window.__tones!.length)).toBe(7)
-  expect(await page.evaluate(()=>window.__tones)).toEqual([659.25,880,Math.fround(987.77),880,1760,659.25,1318.5])
+  await expect.poll(()=>page.evaluate(()=>window.__tones)).toEqual([880,1760,659.25,1318.5])
   expect(await page.evaluate(()=>window.__spoken!.length)).toBe(1)
   await page.evaluate(()=>{window.__tones=[]})
   await exp.locator('.monitor-name').click()
@@ -1213,30 +1210,30 @@ test('recorded white-black-violet rune appearance emits the requested speech onc
 })
 
 
-test('louder alert controls persist and the speech bell can be switched off',async({page})=>{
-  await mockSpeech(page);await trackBellNotes(page)
+test('standalone bells retain their saved boost and switching back to speech adds no bell', async ({ page }) => {
+  await mockSpeech(page)
+  await trackBellNotes(page)
   await page.goto('/')
-  await page.getByRole('button',{name:'알림 설정 열기',exact:true}).click()
-  const dialog=page.getByRole('dialog'),cue=dialog.getByRole('checkbox',{name:'음성 앞 알림음',exact:true})
-  await expect(cue).toBeChecked()
-  await expect(dialog.getByLabel('벨소리 추가 증폭',{exact:true})).toHaveValue('2')
-  await dialog.getByLabel('벨소리 추가 증폭',{exact:true}).fill('4')
-  await cue.uncheck()
+  const open = page.getByRole('button', { name: '알림 설정 열기', exact: true })
+  const dialog = page.getByRole('dialog')
+  const boost = dialog.getByLabel('벨소리 추가 증폭', { exact: true })
+  const sound = dialog.getByLabel('알림 방식', { exact: true })
+  const preview = dialog.getByRole('button', { name: '알림 소리 테스트', exact: true })
+  await open.click()
+  await expect(boost).toHaveValue('2')
+  await boost.fill('4')
+  await sound.selectOption('chime')
   await page.reload()
-  await page.getByRole('button',{name:'알림 설정 열기',exact:true}).click()
-  await expect(dialog.getByLabel('벨소리 추가 증폭',{exact:true})).toHaveValue('4')
-  await expect(cue).not.toBeChecked()
-  await dialog.getByRole('button',{name:'알림 소리 테스트',exact:true}).click()
-  await expect.poll(()=>page.evaluate(()=>window.__spoken!.length)).toBe(1)
-  expect(await page.evaluate(()=>window.__tones)).toEqual([])
-  await cue.check()
-  await dialog.getByRole('button',{name:'알림 소리 테스트',exact:true}).click()
-  await expect.poll(()=>page.evaluate(()=>window.__spoken!.length)).toBe(2)
-  expect(await page.evaluate(()=>window.__tones)).toEqual([659.25,880,Math.fround(987.77)])
-  await dialog.getByRole('button',{name:'알림 소리 테스트',exact:true}).click()
-  await dialog.getByRole('switch',{name:'소리 알림 활성화',exact:true}).click()
-  await page.waitForTimeout(1500)
-  expect(await page.evaluate(()=>window.__spoken!.length)).toBe(2)
+  await open.click()
+  await expect(boost).toHaveValue('4')
+  await preview.click()
+  await expect.poll(() => page.evaluate(() => window.__tones!.length)).toBe(3)
+  expect((await bellLevels(page)).boost).toBe(4)
+  await sound.selectOption('speech')
+  await page.evaluate(() => { window.__tones = [] })
+  await preview.click()
+  expect(await page.evaluate(() => window.__spoken!.length)).toBe(1)
+  expect(await page.evaluate(() => window.__tones)).toEqual([])
 })
 
 test('recorded absent union never identifies or alerts while an active potion with white minutes stays waiting',async({page})=>{

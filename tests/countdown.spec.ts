@@ -21,8 +21,6 @@ test('reads decimal seconds and locates the reference box automatically',async({
 type Playback={spoken:string[];spokenAt:number[];reference:HTMLVideoElement}
 async function installReference(page:Page,overlay=false){
   await page.addInitScript(overlay=>{
-    // Measure the alert itself without the optional 1.15 s attention tone.
-    if(overlay)localStorage.setItem('maple-timer.settings.v1',JSON.stringify({version:1,settings:{speechLeadIn:false}}))
     const state=window as unknown as Playback
     state.spoken=[]
     state.spokenAt=[]

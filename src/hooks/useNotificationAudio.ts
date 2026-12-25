@@ -60,7 +60,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
   useEffect(() => {
     if (!settings.soundEnabled) stop();
   }, [settings.soundEnabled, stop]);
-  useEffect(() => { stop(); }, [settings.notificationSound, settings.voiceURI, stop]);
+  useEffect(() => { stop(); setVoiceError(''); }, [settings.notificationSound, settings.voiceURI, stop]);
 
   // Call from the share button before awaiting the browser's screen picker.
   // Resume silently so starting a session does not play a test notification.
@@ -79,7 +79,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
-  const chime = useCallback(async (kind: 'chime' | 'dingdong' | 'speechLeadIn', volume: number, expiresAt?: number) => {
+  const chime = useCallback(async (kind: 'chime' | 'dingdong', volume: number, expiresAt?: number) => {
     const epoch = audioEpoch.current;
     try {
       const context = contextRef.current ?? new AudioContext();
@@ -90,9 +90,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
       unlocked.current = true;
       setAudioReady(true);
       if (volume === 0) return true;
-      // The speech cue has its own level. Only standalone bells use extra gain.
-      const cue = kind === 'speechLeadIn';
-      const nodes = scheduleNotificationTones(context, cue ? 'chime' : kind, volume, cue ? 1 : settingsRef.current.alertBoost);
+      const nodes = scheduleNotificationTones(context, kind, volume, settingsRef.current.alertBoost);
       for (const oscillator of nodes) {
         oscillators.current.add(oscillator);
         const cleanup = oscillator.onended;
@@ -105,33 +103,16 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
-  const hasVoice = voices.length > 0;
   const speak = useCallback(async (message: string, force = false, monitor?: Monitor, expiresAt?: number) => {
     const current = settingsRef.current;
     if (!force && (!current.soundEnabled || !unlocked.current)) return false;
     const profile = resolveMonitorAudio(current, message, monitor);
     if (profile.sound === 'silent') return false;
     if (profile.sound === 'chime' || profile.sound === 'dingdong') return chime(profile.sound, profile.volume, expiresAt);
+    if (expiresAt !== undefined && Date.now() >= expiresAt) return false;
     const epoch = audioEpoch.current;
-    let leadInPlayed = false;
-    // Without a Korean voice, leave the full standalone fallback to useFallback.
-    if (hasVoice && profile.leadInVolume > 0) {
-      leadInPlayed = await chime('speechLeadIn', profile.leadInVolume, expiresAt);
-      // Let the attention tone finish so it does not cover the spoken words.
-      if (leadInPlayed) await new Promise<void>(resolve => window.setTimeout(resolve, 1150));
-      if (!mounted.current || epoch !== audioEpoch.current || (!force && !settingsRef.current.soundEnabled)) return false;
-    }
-    if (expiresAt !== undefined && Date.now() >= expiresAt) return leadInPlayed;
     speechRef.current ??= new SpeechNotifier();
-    let fallback: Promise<boolean> | null = null;
-    const useFallback = (reason: string) => {
-      if (!mounted.current || epoch !== audioEpoch.current) return;
-      setTesting(false);
-      setVoiceError(reason);
-      if (!force && !settingsRef.current.soundEnabled) return;
-      fallback ??= leadInPlayed ? Promise.resolve(true) : chime('chime', profile.volume, expiresAt);
-    };
-    const accepted = speechRef.current.say(profile.text, {
+    return speechRef.current.say(profile.text, {
       expiresAt,
       volume: profile.volume,
       rate: current.speechRate,
@@ -144,14 +125,13 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
         setVoiceError('');
       },
       onEnd: () => { if (mounted.current) setTesting(false); },
-      onError: useFallback,
+      onError: (reason) => {
+        if (!mounted.current || epoch !== audioEpoch.current) return;
+        setTesting(false);
+        setVoiceError(reason);
+      },
     });
-    if (!accepted) {
-      if (!fallback) useFallback('한국어 음성을 사용할 수 없어 기본 알림음을 사용합니다.');
-      return fallback ? await fallback : false;
-    }
-    return true;
-  }, [chime, hasVoice]);
+  }, [chime]);
 
   const preview = useCallback(async (monitor?: Monitor) => {
     stop();

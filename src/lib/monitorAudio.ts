@@ -23,7 +23,6 @@ export function resolveMonitorAudio(settings: Settings, message: string, monitor
   return {
     sound,
     volume,
-    leadInVolume: sound === 'speech' && settings.speechLeadIn ? volume * settings.speechLeadInVolume : 0,
     voiceURI: inherited ? settings.voiceURI : audio.voiceURI,
     text: inherited ? text : audio.speechText.trim() || text,
   }

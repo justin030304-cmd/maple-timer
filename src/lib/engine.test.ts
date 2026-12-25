@@ -185,24 +185,17 @@ describe('persistent settings', () => {
     expect(louder.soundEnabled).toBe(false)
     expect(louder.monitors[0].audio).toEqual(individual.audio)
   })
-  it('bounds and persists amplification and the optional speech bell', () => {
-    const storage=memoryStorage(JSON.stringify({version:1,audioVolumeVersion:1,settings:{...DEFAULT_SETTINGS,alertBoost:99,speechLeadIn:true}}))
-    const settings=loadSettings(storage)
-    expect(settings.alertBoost).toBe(4)
-    expect(settings.speechLeadIn).toBe(true)
-    saveSettings({...settings,alertBoost:1.5,speechLeadIn:false},storage)
-    expect(loadSettings(storage)).toMatchObject({alertBoost:1.5,speechLeadIn:false})
-  })
-  it('gives existing speech alerts a quieter cue without resetting volume, boost or mute', () => {
+  it('drops obsolete speech cues while preserving volume, mute and standalone bell settings', () => {
     const storage = memoryStorage(JSON.stringify({
-      version: 1, audioVolumeVersion: 1, settings: { volume: .6, alertBoost: 4, speechLeadIn: false, soundEnabled: false },
+      version: 1, audioVolumeVersion: 1,
+      settings: { volume: .6, alertBoost: 99, speechLeadIn: true, speechLeadInVolume: 1, soundEnabled: false },
     }))
     const settings = loadSettings(storage)
-    expect(settings).toMatchObject({ volume: .6, alertBoost: 4, speechLeadIn: false, speechLeadInVolume: .35, soundEnabled: false })
-    for (const [saved, expected] of [[0, 0], [.26, .26], [2, 1], [-1, 0]]) {
-      saveSettings({ ...settings, speechLeadInVolume: saved }, storage)
-      expect(loadSettings(storage).speechLeadInVolume).toBe(expected)
-    }
+    expect(settings).toMatchObject({ volume: .6, alertBoost: 4, soundEnabled: false })
+    expect(settings).not.toHaveProperty('speechLeadIn')
+    expect(settings).not.toHaveProperty('speechLeadInVolume')
+    saveSettings({ ...settings, alertBoost: 1.5 }, storage)
+    expect(loadSettings(storage)).toMatchObject({ alertBoost: 1.5, volume: .6, soundEnabled: false })
   })
   it('recovers from corrupted and version-mismatched storage', () => {
     expect(loadSettings(memoryStorage('{'))).toEqual(DEFAULT_SETTINGS)

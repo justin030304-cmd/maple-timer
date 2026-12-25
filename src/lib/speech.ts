@@ -62,13 +62,13 @@ export class SpeechNotifier {
     const content = text.trim().slice(0, 400)
     if (!content) return false
     if (!this.synthesis) {
-      options.onError?.('이 브라우저는 음성 알림을 지원하지 않습니다. 기본 알림음을 사용합니다.')
+      options.onError?.('이 브라우저는 음성 알림을 지원하지 않습니다.')
       return false
     }
     let voice: SpeechSynthesisVoice | null
     try { voice = selectVoice(this.synthesis.getVoices(), options.voiceURI) }
     catch {
-      options.onError?.('기기의 음성 목록을 불러오지 못했습니다. 기본 알림음을 사용합니다.')
+      options.onError?.('기기의 음성 목록을 불러오지 못했습니다.')
       return false
     }
     if (!voice) {
@@ -76,7 +76,7 @@ export class SpeechNotifier {
       return false
     }
     if (this.pending.length >= MAX_PENDING) {
-      options.onError?.('음성 알림이 밀려 기본 알림음을 사용합니다.')
+      options.onError?.('음성 알림이 밀려 이번 음성 안내를 건너뜁니다.')
       return false
     }
     this.pending.push({ text: content, voice, options: { ...options } })
@@ -108,7 +108,7 @@ export class SpeechNotifier {
         // Some engines dispatch error/end synchronously from cancel(). Remove
         // handlers and ownership first so a late event cannot stop the next item.
         if (cancelCurrent) {
-          try { this.synthesis?.cancel() } catch { /* continue with fallback */ }
+          try { this.synthesis?.cancel() } catch { /* continue processing the queue */ }
         }
         try {
           if (failure) request.options.onError?.(failure)
@@ -124,7 +124,7 @@ export class SpeechNotifier {
         // Korean speech is roughly several characters per second. Leave room
         // for a slow device, but never let a missing end event lock the queue.
         const playbackTimeout = clamp(request.text.length / (5 * utterance.rate) * 1_000 + 6_000, 10_000, 60_000, 30_000)
-        this.endWatchdog = setTimeout(() => finish('음성 알림이 끝나지 않아 재생을 중단했습니다. 기본 알림음을 사용합니다.', true), playbackTimeout)
+        this.endWatchdog = setTimeout(() => finish('음성 알림이 끝나지 않아 재생을 중단했습니다.', true), playbackTimeout)
         request.options.onStart?.()
       }
       utterance.onend = () => finish(null)
@@ -145,7 +145,7 @@ export class SpeechNotifier {
         this.current.onerror = null
       }
       this.current = null
-      request.options.onError?.('음성 알림을 시작하지 못했습니다. 기본 알림음을 사용합니다.')
+      request.options.onError?.('음성 알림을 시작하지 못했습니다.')
       this.pump()
       return false
     }
