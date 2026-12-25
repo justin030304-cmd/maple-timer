@@ -37,6 +37,7 @@ export interface Settings {
   volume: number
   alertBoost: number
   speechLeadIn: boolean
+  speechLeadInVolume: number
   soundEnabled: boolean
   notificationSound: 'speech' | 'chime'
   voiceURI: string

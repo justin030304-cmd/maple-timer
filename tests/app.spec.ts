@@ -8,6 +8,7 @@ declare global {
   interface Window {
     __capture?: { canvas: HTMLCanvasElement; stream: MediaStream; track: MediaStreamTrack & { requestFrame?: () => void } }
     __tones?: number[]
+    __gainStages?: Array<{ param: AudioParam; peak: number }>
     __captureOptions?: DisplayMediaStreamOptions
     __spoken?: SpokenAlert[]
     __cancelCount?: number
@@ -916,6 +917,19 @@ test('region selector supports wheel zoom, keyboard focus and cancellation on a 
 async function trackBellNotes(page: Page) {
   await page.addInitScript(() => {
     window.__tones = []
+    window.__gainStages = []
+    const createGain = AudioContext.prototype.createGain
+    AudioContext.prototype.createGain = function () {
+      const node = createGain.call(this)
+      const stage = { param: node.gain, peak: 0 }
+      window.__gainStages!.push(stage)
+      const ramp = node.gain.linearRampToValueAtTime.bind(node.gain)
+      node.gain.linearRampToValueAtTime = (value, when) => {
+        stage.peak = value
+        return ramp(value, when)
+      }
+      return node
+    }
     const create = AudioContext.prototype.createOscillator
     AudioContext.prototype.createOscillator = function () {
       const node = create.call(this), start = node.start.bind(node)
@@ -924,6 +938,45 @@ async function trackBellNotes(page: Page) {
     }
   })
 }
+
+async function bellLevels(page: Page) {
+  return page.evaluate(() => {
+    const [input, firstNote] = window.__gainStages!
+    return { boost: input.param.value, peak: firstNote.peak }
+  })
+}
+
+test('the speech cue has a separate level and zero starts speech immediately', async ({page}) => {
+  await mockSpeech(page)
+  await trackBellNotes(page)
+  await page.goto('/')
+  const open = page.getByRole('button', { name: '알림 설정 열기', exact: true })
+  const dialog = page.getByRole('dialog')
+  const cue = dialog.getByRole('slider', { name: '음성 앞 알림음 크기' })
+  const preview = dialog.getByRole('button', { name: '알림 소리 테스트', exact: true })
+  await open.click()
+  await expect(cue).toHaveValue('0.35')
+  await dialog.getByLabel('알림 음량', { exact: true }).fill('0.6')
+  await dialog.getByLabel('벨소리 추가 증폭', { exact: true }).fill('4')
+  await preview.click()
+  await expect.poll(() => page.evaluate(() => window.__spoken!.length)).toBe(1)
+  expect((await bellLevels(page)).boost).toBe(1)
+  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .6 * .35)
+  expect(await page.evaluate(() => window.__spoken![0].volume)).toBe(.6)
+  await cue.fill('0.2')
+  await page.reload()
+  await open.click()
+  await expect(cue).toHaveValue('0.2')
+  await preview.click()
+  await expect.poll(() => page.evaluate(() => window.__spoken!.length)).toBe(1)
+  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .6 * .2)
+  expect(await page.evaluate(() => window.__spoken![0].volume)).toBe(.6)
+  await cue.fill('0')
+  await page.evaluate(() => { window.__tones = [] })
+  await preview.click()
+  expect(await page.evaluate(() => window.__spoken!.length)).toBe(2)
+  expect(await page.evaluate(() => window.__tones)).toEqual([])
+})
 
 test('independent sound settings preview the requested female rune phrase and two-note EXP bell and persist', async ({page}) => {
   await mockSpeech(page)
@@ -937,12 +990,15 @@ test('independent sound settings preview the requested female rune phrase and tw
   await expect.poll(()=>page.evaluate(()=>window.__spoken!.length)).toBe(1)
   expect(await page.evaluate(()=>window.__spoken![0])).toMatchObject({text:'룬 떳어요',voiceURI:'uri-sunhi'})
   expect(await page.evaluate(()=>window.__tones)).toEqual([659.25,880,Math.fround(987.77)])
-  await page.evaluate(()=>{window.__tones=[]})
+  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .35)
+  await page.evaluate(()=>{window.__tones=[];window.__gainStages=[]})
   await exp.locator('.monitor-name').click()
   await expect(exp.getByLabel('경험치 변화 알림 소리',{exact:true})).toHaveValue('dingdong')
   await exp.getByRole('button',{name:'소리 미리 듣기',exact:true}).click()
   await expect.poll(()=>page.evaluate(()=>window.__tones!.length)).toBe(4)
   expect(await page.evaluate(()=>window.__tones)).toEqual([880,1760,659.25,1318.5])
+  expect((await bellLevels(page)).boost).toBe(2)
+  expect((await bellLevels(page)).peak).toBeCloseTo(.7)
   expect(await page.evaluate(()=>window.__spoken!.length)).toBe(1)
   await exp.getByLabel('경험치 변화 개별 음량',{exact:true}).evaluate((input:HTMLInputElement)=>{input.value='.35';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))})
   await exp.getByLabel('경험치 변화 알림 소리',{exact:true}).selectOption('silent')
@@ -966,8 +1022,9 @@ test('real detections use rune speech and EXP dingdong independently and master 
   await page.goto('/')
   await page.getByRole('button',{name:'소리 알림 활성화',exact:true}).click()
   await expect.poll(()=>page.evaluate(()=>window.__tones!.length)).toBe(3)
+  expect((await bellLevels(page)).boost).toBe(2)
   await beginCapture(page)
-  await page.evaluate(()=>{window.__tones=[]})
+  await page.evaluate(()=>{window.__tones=[];window.__gainStages=[]})
   await drawExperience(page,'589,962,353,423,949 [67.780%]')
   await page.evaluate(()=>{
     const capture=window.__capture!,ctx=capture.canvas.getContext('2d')!
@@ -979,6 +1036,8 @@ test('real detections use rune speech and EXP dingdong independently and master 
   })
   await expect.poll(()=>page.evaluate(()=>window.__spoken!.length)).toBe(1)
   expect(await page.evaluate(()=>window.__spoken![0])).toMatchObject({text:'룬 떳어요',voiceURI:'uri-sunhi'})
+  expect((await bellLevels(page)).boost).toBe(1)
+  expect((await bellLevels(page)).peak).toBeCloseTo(.7 * .35)
   const exp=card(page,'경험치 변화')
   await expect(exp.getByText('알림 발생',{exact:true})).toBeVisible({timeout:9000})
   await expect.poll(()=>page.evaluate(()=>window.__tones!.length)).toBe(7)
@@ -1158,7 +1217,7 @@ test('louder alert controls persist and the speech bell can be switched off',asy
   await mockSpeech(page);await trackBellNotes(page)
   await page.goto('/')
   await page.getByRole('button',{name:'알림 설정 열기',exact:true}).click()
-  const dialog=page.getByRole('dialog'),cue=dialog.getByRole('checkbox',{name:'음성 알림에 강한 벨소리 함께 재생',exact:true})
+  const dialog=page.getByRole('dialog'),cue=dialog.getByRole('checkbox',{name:'음성 앞 알림음',exact:true})
   await expect(cue).toBeChecked()
   await expect(dialog.getByLabel('벨소리 추가 증폭',{exact:true})).toHaveValue('2')
   await dialog.getByLabel('벨소리 추가 증폭',{exact:true}).fill('4')

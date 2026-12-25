@@ -79,7 +79,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
-  const chime = useCallback(async (kind: 'chime' | 'dingdong' = 'chime', volume = settingsRef.current.volume, expiresAt?: number) => {
+  const chime = useCallback(async (kind: 'chime' | 'dingdong' | 'speechLeadIn', volume: number, expiresAt?: number) => {
     const epoch = audioEpoch.current;
     try {
       const context = contextRef.current ?? new AudioContext();
@@ -90,7 +90,9 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
       unlocked.current = true;
       setAudioReady(true);
       if (volume === 0) return true;
-      const nodes = scheduleNotificationTones(context, kind, volume, settingsRef.current.alertBoost);
+      // The speech cue has its own level. Only standalone bells use extra gain.
+      const cue = kind === 'speechLeadIn';
+      const nodes = scheduleNotificationTones(context, cue ? 'chime' : kind, volume, cue ? 1 : settingsRef.current.alertBoost);
       for (const oscillator of nodes) {
         oscillators.current.add(oscillator);
         const cleanup = oscillator.onended;
@@ -103,6 +105,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
+  const hasVoice = voices.length > 0;
   const speak = useCallback(async (message: string, force = false, monitor?: Monitor, expiresAt?: number) => {
     const current = settingsRef.current;
     if (!force && (!current.soundEnabled || !unlocked.current)) return false;
@@ -111,10 +114,11 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     if (profile.sound === 'chime' || profile.sound === 'dingdong') return chime(profile.sound, profile.volume, expiresAt);
     const epoch = audioEpoch.current;
     let leadInPlayed = false;
-    if (current.speechLeadIn) {
-      leadInPlayed = await chime('chime', profile.volume, expiresAt);
+    // Without a Korean voice, leave the full standalone fallback to useFallback.
+    if (hasVoice && profile.leadInVolume > 0) {
+      leadInPlayed = await chime('speechLeadIn', profile.leadInVolume, expiresAt);
       // Let the attention tone finish so it does not cover the spoken words.
-      if (leadInPlayed && profile.volume > 0) await new Promise<void>(resolve => window.setTimeout(resolve, 1150));
+      if (leadInPlayed) await new Promise<void>(resolve => window.setTimeout(resolve, 1150));
       if (!mounted.current || epoch !== audioEpoch.current || (!force && !settingsRef.current.soundEnabled)) return false;
     }
     if (expiresAt !== undefined && Date.now() >= expiresAt) return leadInPlayed;
@@ -147,7 +151,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
       return fallback ? await fallback : false;
     }
     return true;
-  }, [chime]);
+  }, [chime, hasVoice]);
 
   const preview = useCallback(async (monitor?: Monitor) => {
     stop();

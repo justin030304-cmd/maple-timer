@@ -421,5 +421,13 @@ main { max-width: 1308px; padding: 25px 24px 90px; }
 .monitor-audio-heading { display: flex; align-items: center; gap: 8px; color: #3a7052; }.monitor-audio-heading strong { font-size: 14px; }.monitor-audio-heading .button { margin-left: auto; }.monitor-audio-settings .field-pair { max-width: 880px; }.monitor-audio-settings select { display: block; margin-top: 6px; }.monitor-audio-settings input[type=range] { height: 35px; }
 @media(max-width:650px) { .monitor-audio-settings .field-pair { flex-direction: column; } }
 
-.speech-bell-option { display: flex; align-items: center; gap: 10px; margin-top: 18px; font-size: 16px; color: var(--text, #23382a); }
+.modal > .volume-label + .volume-label { margin-top: 18px; }
+.modal > .volume-label > div { margin: 10px 0 6px; }
+.speech-cue { margin-top: 16px; padding: 15px 16px; border: 1px solid #dfe9d4; border-radius: 8px; background: #fafcf7; }
+.speech-cue-heading, .speech-cue-level, .speech-bell-option { display: flex; align-items: center; gap: 10px; }
+.speech-cue-heading { justify-content: space-between; color: #47683a; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.speech-cue-level { margin-top: 12px; color: #71855d; }
+.speech-cue-level input { flex: 1; min-width: 0; }
+.speech-cue .voice-help { margin-top: 8px; color: #586d49; }
+.speech-bell-option { cursor: pointer; }
 .speech-bell-option input { flex: 0 0 auto; width: 18px; height: 18px; accent-color: #427847; }

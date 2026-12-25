@@ -17,10 +17,13 @@ export function readMonitorAudio(value: unknown, kind: ModuleKind): MonitorAudio
 export function resolveMonitorAudio(settings: Settings, message: string, monitor?: Monitor) {
   const audio = monitor ? readMonitorAudio(monitor.audio, monitor.kind) : null
   const inherited = !audio || audio.sound === 'inherit'
+  const sound = inherited ? settings.notificationSound : audio.sound
+  const volume = settings.volume * (audio?.volume ?? 1)
   const text = monitor?.kind === 'buff' ? '버프 끝나가요' : message
   return {
-    sound: inherited ? settings.notificationSound : audio.sound,
-    volume: settings.volume * (audio?.volume ?? 1),
+    sound,
+    volume,
+    leadInVolume: sound === 'speech' && settings.speechLeadIn ? volume * settings.speechLeadInVolume : 0,
     voiceURI: inherited ? settings.voiceURI : audio.voiceURI,
     text: inherited ? text : audio.speechText.trim() || text,
   }

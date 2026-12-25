@@ -193,6 +193,17 @@ describe('persistent settings', () => {
     saveSettings({...settings,alertBoost:1.5,speechLeadIn:false},storage)
     expect(loadSettings(storage)).toMatchObject({alertBoost:1.5,speechLeadIn:false})
   })
+  it('gives existing speech alerts a quieter cue without resetting volume, boost or mute', () => {
+    const storage = memoryStorage(JSON.stringify({
+      version: 1, audioVolumeVersion: 1, settings: { volume: .6, alertBoost: 4, speechLeadIn: false, soundEnabled: false },
+    }))
+    const settings = loadSettings(storage)
+    expect(settings).toMatchObject({ volume: .6, alertBoost: 4, speechLeadIn: false, speechLeadInVolume: .35, soundEnabled: false })
+    for (const [saved, expected] of [[0, 0], [.26, .26], [2, 1], [-1, 0]]) {
+      saveSettings({ ...settings, speechLeadInVolume: saved }, storage)
+      expect(loadSettings(storage).speechLeadInVolume).toBe(expected)
+    }
+  })
   it('recovers from corrupted and version-mismatched storage', () => {
     expect(loadSettings(memoryStorage('{'))).toEqual(DEFAULT_SETTINGS)
     expect(loadSettings(memoryStorage(JSON.stringify({ version: 2, settings: {} })))).toEqual(DEFAULT_SETTINGS)
