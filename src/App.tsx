@@ -165,9 +165,9 @@ export default function App() {
     if (audible) void speakAlert(message, audible);
   }, [log, notify, speakAlert]);
   const buffObservations = useBuffDetection({ stream, videoRef, monitors: settings.monitors, onAlert: onBuffAlert });
-  const onCountdownAlert = useCallback((monitor: Monitor) => {
-    const message = `부스터가 ${monitor.warnBeforeSec}초 후 종료됩니다.`;
-    log(message, 'warning'); notify(message); void speakAlert(message, monitor);
+  const onCountdownAlert = useCallback((monitor: Monitor, expiresAt: number) => {
+    const message = monitor.warnBeforeSec === 0 ? '부스터가 종료되었습니다.' : `부스터가 ${monitor.warnBeforeSec}초 후 종료됩니다.`;
+    log(message, 'warning'); notify(message); void speakAlert(message, monitor, monitor.warnBeforeSec > 0 ? expiresAt : undefined);
   }, [log, notify, speakAlert]);
   const countdown = useCountdownDetection({stream, videoRef, monitor: settings.monitors.find(m => m.kind === 'countdown'), onAlert: onCountdownAlert});
   const registerTargetBuffs = () => {
@@ -279,7 +279,7 @@ export default function App() {
         setSettings((current) => ({ ...current, soundEnabled: true }));
         void preview();
       }}><Volume2 size={15} />{isRune ? '룬 알림 소리 켜기' : '부스터 알림 소리 켜기'}</button>}
-      {monitor.kind === 'countdown' && <div className="experience-reading"><p>{countdown?.detail ?? '화면 공유 시 상단 중앙에서 남은시간 박스를 자동으로 찾습니다.'}</p>{countdown?.seconds != null && <strong>최근 읽은 시간: {countdown.seconds.toFixed(2)}초</strong>}{stream && countdown?.roi && <RegionThumbnail videoRef={videoRef} roi={countdown.roi} label="자동으로 찾은 남은시간 박스" />}<p>설정한 N초 이하에서 한 번 알립니다. 숫자를 읽지 못하거나 화면이 멈추면 알림을 보류합니다. 타이머가 다시 시작되면 새로 추적합니다. 제공된 영상 모양을 기준으로 한 실험 기능입니다.</p></div>}
+      {monitor.kind === 'countdown' && <div className="experience-reading"><p>{countdown?.detail ?? '화면 공유 시 상단 중앙에서 남은시간 박스를 자동으로 찾습니다.'}</p>{countdown?.seconds != null && <strong>최근 읽은 시간: {countdown.seconds.toFixed(2)}초</strong>}{stream && countdown?.roi && <RegionThumbnail videoRef={videoRef} roi={countdown.roi} label="자동으로 찾은 남은시간 박스" />}<p>남은 시간이 연속 두 번 줄어들면 알림을 예약합니다. 이후 숫자가 잠시 가려져도 자체 타이머로 한 번 알립니다. 화면이 멈추면 다시 확인할 때까지 알림을 보류합니다.</p></div>}
       {monitor.buffTarget && <div className="experience-reading"><span>{buffObservations[monitor.id]?.detail ?? '화면 오른쪽 위 버프 목록 감시'}</span>{buffObservations[monitor.id]?.number != null && <strong>최근 시간: {buffObservations[monitor.id].time?.display ?? `${buffObservations[monitor.id].number}초`}</strong>}{buffObservations[monitor.id]?.error && <p className="experience-error">{buffObservations[monitor.id].error}</p>}</div>}
       {expanded && <div className="monitor-settings">
         <div className="monitor-audio-settings">
@@ -316,7 +316,7 @@ export default function App() {
           }} /></label>}
           {monitor.kind !== 'exp' && <label>미리 알림 (초)<input type="number" min={0} max={monitor.buffTarget ? 59 : monitor.durationSec} value={monitor.warnBeforeSec} onChange={(event) => updateMonitor(monitor.id, { warnBeforeSec: Math.max(0, Math.min(monitor.buffTarget ? 59 : monitor.durationSec, Number(event.target.value))) })} /></label>}
         </div>}
-        <p>{runtime.detail}</p>
+        {(monitor.kind !== 'countdown' || runtime.detail !== countdown?.detail) && <p>{runtime.detail}</p>}
         {monitor.kind === 'exp' && <div className="experience-settings">
           <label>경험치 인식 방식<select value={settings.expDetectionMode} onChange={event => setSettings(current => ({ ...current, expDetectionMode: event.target.value as 'visual' | 'ocr' }))}><option value="visual">숫자 모양 변화 감시 · 작은 글자용</option><option value="ocr">숫자 읽기 · OCR</option></select></label>
           <button className="button small" disabled={!stream} onClick={findExperienceRegion}>경험치 영역 자동 찾기</button>

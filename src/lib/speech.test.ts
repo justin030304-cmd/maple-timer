@@ -112,6 +112,31 @@ describe('speech notification lifecycle', () => {
     expect(controller.cancel).not.toHaveBeenCalled()
   })
 
+  it('skips an expired booster in the queue and continues with the next alert', () => {
+    const { notifier, spoken, controller } = setup()
+    notifier.say('룬 알림', options)
+    start(spoken[0])
+    notifier.say('부스터 알림', { ...options, expiresAt: Date.now() + 4000 })
+    notifier.say('버프 알림', options)
+    vi.advanceTimersByTime(4100)
+    end(spoken[0])
+    expect(spoken.map(item => item.text)).toEqual(['룬 알림', '버프 알림'])
+    expect(controller.cancel).not.toHaveBeenCalled()
+  })
+
+  it('cancels a stalled booster at expiry without playing a late fallback or interrupting started speech', () => {
+    const { notifier, spoken, controller } = setup()
+    const onError = vi.fn()
+    notifier.say('부스터 알림', { ...options, expiresAt: Date.now() + 4000, onError })
+    vi.advanceTimersByTime(4000)
+    expect(controller.cancel).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+    notifier.say('다음 부스터', { ...options, expiresAt: Date.now() + 4000 })
+    start(spoken[1])
+    vi.advanceTimersByTime(4100)
+    expect(controller.cancel).toHaveBeenCalledTimes(1)
+  })
+
   it('bounds pending alerts to four while preserving already accepted alerts', () => {
     const { notifier, spoken } = setup()
     for (let index = 0; index < 5; index++) expect(notifier.say(`알림 ${index}`, options)).toBe(true)

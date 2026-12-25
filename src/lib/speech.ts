@@ -26,6 +26,7 @@ export type SpeechController = Pick<SpeechSynthesis, 'getVoices' | 'speak' | 'ca
 export interface SpeechOptions {
   volume: number
   rate: number
+  expiresAt?: number
   voiceURI?: string
   onStart?: () => void
   onEnd?: () => void
@@ -86,6 +87,9 @@ export class SpeechNotifier {
     if (this.current || !this.synthesis) return true
     const request = this.pending.shift()
     if (!request) return true
+    // An advance warning may have expired while other modules were speaking.
+    const { expiresAt } = request.options
+    if (expiresAt !== undefined && Date.now() >= expiresAt) return this.pump()
     try {
       const utterance = this.createUtterance(request.text)
       utterance.lang = request.voice.lang || 'ko-KR'
@@ -125,7 +129,11 @@ export class SpeechNotifier {
       }
       utterance.onend = () => finish(null)
       utterance.onerror = () => finish('음성 알림을 재생하지 못했습니다. 소리 테스트로 권한을 허용하거나 다른 음성을 선택해 주세요.')
-      this.startWatchdog = setTimeout(() => finish('음성 알림이 시작되지 않았습니다. 소리 테스트로 권한을 허용하거나 다른 음성을 선택해 주세요.', true), START_TIMEOUT_MS)
+      const wait = expiresAt === undefined ? START_TIMEOUT_MS : Math.min(START_TIMEOUT_MS, expiresAt - Date.now())
+      this.startWatchdog = setTimeout(() => {
+        const expired = expiresAt !== undefined && Date.now() >= expiresAt
+        finish(expired ? null : '음성 알림이 시작되지 않았습니다. 소리 테스트로 권한을 허용하거나 다른 음성을 선택해 주세요.', true)
+      }, wait)
       this.synthesis.resume()
       this.synthesis.speak(utterance)
       return true

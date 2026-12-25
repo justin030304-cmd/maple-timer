@@ -79,13 +79,14 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
-  const chime = useCallback(async (kind: 'chime' | 'dingdong' = 'chime', volume = settingsRef.current.volume) => {
+  const chime = useCallback(async (kind: 'chime' | 'dingdong' = 'chime', volume = settingsRef.current.volume, expiresAt?: number) => {
     const epoch = audioEpoch.current;
     try {
       const context = contextRef.current ?? new AudioContext();
       contextRef.current = context;
       await context.resume();
       if (!mounted.current || epoch !== audioEpoch.current || context.state !== 'running') return false;
+      if (expiresAt !== undefined && Date.now() >= expiresAt) return false;
       unlocked.current = true;
       setAudioReady(true);
       if (volume === 0) return true;
@@ -102,20 +103,21 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
-  const speak = useCallback(async (message: string, force = false, monitor?: Monitor) => {
+  const speak = useCallback(async (message: string, force = false, monitor?: Monitor, expiresAt?: number) => {
     const current = settingsRef.current;
     if (!force && (!current.soundEnabled || !unlocked.current)) return false;
     const profile = resolveMonitorAudio(current, message, monitor);
     if (profile.sound === 'silent') return false;
-    if (profile.sound === 'chime' || profile.sound === 'dingdong') return chime(profile.sound, profile.volume);
+    if (profile.sound === 'chime' || profile.sound === 'dingdong') return chime(profile.sound, profile.volume, expiresAt);
     const epoch = audioEpoch.current;
     let leadInPlayed = false;
     if (current.speechLeadIn) {
-      leadInPlayed = await chime('chime', profile.volume);
+      leadInPlayed = await chime('chime', profile.volume, expiresAt);
       // Let the attention tone finish so it does not cover the spoken words.
       if (leadInPlayed && profile.volume > 0) await new Promise<void>(resolve => window.setTimeout(resolve, 1150));
       if (!mounted.current || epoch !== audioEpoch.current || (!force && !settingsRef.current.soundEnabled)) return false;
     }
+    if (expiresAt !== undefined && Date.now() >= expiresAt) return leadInPlayed;
     speechRef.current ??= new SpeechNotifier();
     let fallback: Promise<boolean> | null = null;
     const useFallback = (reason: string) => {
@@ -123,9 +125,10 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
       setTesting(false);
       setVoiceError(reason);
       if (!force && !settingsRef.current.soundEnabled) return;
-      fallback ??= leadInPlayed ? Promise.resolve(true) : chime('chime', profile.volume);
+      fallback ??= leadInPlayed ? Promise.resolve(true) : chime('chime', profile.volume, expiresAt);
     };
     const accepted = speechRef.current.say(profile.text, {
+      expiresAt,
       volume: profile.volume,
       rate: current.speechRate,
       voiceURI: profile.voiceURI,
@@ -155,6 +158,6 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     return result;
   }, [speak, stop]);
 
-  const speakAlert = useCallback((message: string, monitor?: Monitor) => speak(message, false, monitor), [speak]);
+  const speakAlert = useCallback((message: string, monitor?: Monitor, expiresAt?: number) => speak(message, false, monitor, expiresAt), [speak]);
   return { voices, audioReady, voiceError, testing, prepare, preview, speakAlert, stop };
 }

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test('reads decimal seconds and locates the reference box automatically',async({page})=>{
   await page.goto('/')
@@ -18,22 +18,37 @@ test('reads decimal seconds and locates the reference box automatically',async({
   expect(readings.map(r=>r.reading?.seconds)).toEqual([14.36,13.38,12.38,11.37,10.38,9.38,8.36,7.4,6.41,5.37,4.38,3.36])
 })
 
-test('reference playback drives the real worker and produces one alert at N seconds',async({page})=>{
-  await page.addInitScript(()=>{
-    const state=window as unknown as {spoken:string[];reference:HTMLVideoElement}
+type Playback={spoken:string[];spokenAt:number[];reference:HTMLVideoElement}
+async function installReference(page:Page,overlay=false){
+  await page.addInitScript(overlay=>{
+    // Measure the alert itself without the optional 1.15 s attention tone.
+    if(overlay)localStorage.setItem('maple-timer.settings.v1',JSON.stringify({version:1,settings:{speechLeadIn:false}}))
+    const state=window as unknown as Playback
     state.spoken=[]
+    state.spokenAt=[]
     class Utterance {text:string;onend:(()=>void)|null=null;onstart:(()=>void)|null=null;constructor(text:string){this.text=text}}
     Object.defineProperty(window,'SpeechSynthesisUtterance',{value:Utterance})
-    Object.defineProperty(window,'speechSynthesis',{value:Object.assign(new EventTarget(),{getVoices:()=>[{name:'SunHi',lang:'ko-KR',voiceURI:'sunhi',localService:true}],cancel:()=>{},resume:()=>{},speak:(u:Utterance)=>{state.spoken.push(u.text);u.onstart?.();setTimeout(()=>u.onend?.(),20)}})})
+    Object.defineProperty(window,'speechSynthesis',{value:Object.assign(new EventTarget(),{getVoices:()=>[{name:'SunHi',lang:'ko-KR',voiceURI:'sunhi',localService:true}],cancel:()=>{},resume:()=>{},speak:(u:Utterance)=>{state.spoken.push(u.text);state.spokenAt.push(state.reference?.currentTime);u.onstart?.();setTimeout(()=>u.onend?.(),20)}})})
     Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:async()=>{
       const canvas=document.createElement('canvas');canvas.width=1920;canvas.height=1080
       const ctx=canvas.getContext('2d')!,v=document.createElement('video');state.reference=v
       v.src='/tests/fixtures/countdown/reference.webm';v.muted=true
       await v.play()
-      const draw=()=>{ctx.fillStyle='#111';ctx.fillRect(0,0,1920,1080);ctx.drawImage(v,810,60);if(!v.ended)requestAnimationFrame(draw)};draw()
+      const draw=()=>{
+        ctx.fillStyle='#111';ctx.fillRect(0,0,1920,1080);ctx.drawImage(v,810,60)
+        if(overlay&&v.currentTime>=4&&v.currentTime<11.5){
+          ctx.fillStyle='#ffdf00';ctx.font='bold 14px sans-serif'
+          ctx.fillText('+12,345,678 EXP',810+131,60+65)
+        }
+        if(!v.ended)requestAnimationFrame(draw)
+      };draw()
       return canvas.captureStream(15)
     }})
-  })
+  },overlay)
+}
+
+test('reference playback drives the real worker and produces one alert at N seconds',async({page})=>{
+  await installReference(page)
   await page.goto('/')
   const row=page.locator('.monitor-item.kind-countdown')
   await row.getByRole('button',{name:'부스터',exact:true}).click()
@@ -48,6 +63,53 @@ test('reference playback drives the real worker and produces one alert at N seco
   expect(await page.evaluate(()=>(window as unknown as {spoken:string[]}).spoken)).toEqual(['부스터가 11초 후 종료됩니다.'])
   await page.getByRole('button',{name:'공유 종료',exact:true}).click()
   await expect(row.getByText('화면 공유를 시작해 주세요',{exact:true})).toBeVisible()
+})
+
+test('a yellow overlay spanning the four-second alert does not delay or repeat it',async({page})=>{
+  await installReference(page,true)
+  await page.goto('/')
+  const row=page.locator('.monitor-item.kind-countdown')
+  await row.getByRole('button',{name:'부스터',exact:true}).click()
+  const threshold=row.getByLabel('미리 알림 (초)')
+  await threshold.fill('2')
+  await page.getByRole('button',{name:'화면 공유 시작',exact:true}).click()
+  const reading=row.locator('.experience-reading')
+  await expect(reading.getByText('소수점 초 감소 확인 · 종료 추적 중')).toBeVisible()
+  const projected=reading.getByText(/자체 타이머로 추적 중/)
+  await expect(projected).toBeVisible()
+  await threshold.fill('4')
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as Playback).spoken),{timeout:11000,intervals:[100]}).toEqual(['부스터가 4초 후 종료됩니다.'])
+  await expect(projected).toBeVisible()
+  const [spokenAt]=await page.evaluate(()=>(window as unknown as Playback).spokenAt)
+  // The first WebM frame reads 14.79 s. Allow for 10 fps playback and screen capture.
+  expect(Math.abs(14.79-spokenAt-4)).toBeLessThan(.4)
+  await expect(row.getByText(/최근 읽은 시간: [23]\./)).toBeVisible()
+  expect(await page.evaluate(()=>(window as unknown as Playback).spoken)).toEqual(['부스터가 4초 후 종료됩니다.'])
+  await page.getByRole('button',{name:'공유 종료',exact:true}).click()
+})
+
+test('an armed alarm can fire without any further worker results',async({page})=>{
+  await installReference(page)
+  await page.goto('/')
+  const row=page.locator('.monitor-item.kind-countdown')
+  await page.getByRole('button',{name:'화면 공유 시작',exact:true}).click()
+  await expect(row.getByText('소수점 초 감소 확인 · 종료 추적 중')).toBeVisible()
+  // Leave the next frame unanswered until after the default ten-second warning.
+  await page.evaluate(()=>{Worker.prototype.postMessage=()=>{}})
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as Playback).spoken),{timeout:8000}).toEqual(['부스터가 10초 후 종료됩니다.'])
+  await page.getByRole('button',{name:'공유 종료',exact:true}).click()
+})
+
+test('ending screen sharing cancels an already scheduled booster alert',async({page})=>{
+  await installReference(page)
+  await page.goto('/')
+  const row=page.locator('.monitor-item.kind-countdown')
+  await page.getByRole('button',{name:'화면 공유 시작',exact:true}).click()
+  await expect(row.getByText('소수점 초 감소 확인 · 종료 추적 중')).toBeVisible()
+  await page.getByRole('button',{name:'공유 종료',exact:true}).click()
+  await page.waitForFunction(()=>(window as unknown as Playback).reference.currentTime>6)
+  await expect(page.locator('.activity-list').getByText(/부스터가/)).toHaveCount(0)
+  expect(await page.evaluate(()=>(window as unknown as Playback).spoken)).toEqual([])
 })
 
 test('shifted boxes and blank frames do not rely on the reference coordinates',async({page})=>{

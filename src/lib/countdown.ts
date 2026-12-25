@@ -83,17 +83,53 @@ export function readCountdown(frame:PixelFrame,box:CountdownBox):CountdownReadin
 
 export interface CountdownClock { expiresAt:number|null; lastReadAt:number|null; lastSeconds:number|null; pendingEnd:number|null; confirmations:number; valid:boolean; cycle:number; alerted:boolean }
 export const emptyCountdownClock=():CountdownClock=>({expiresAt:null,lastReadAt:null,lastSeconds:null,pendingEnd:null,confirmations:0,valid:false,cycle:0,alerted:false})
-export function advanceCountdown(previous:CountdownClock,seconds:number|null,now:number):CountdownClock{
-  if(seconds===null||!Number.isFinite(seconds)||seconds<0||seconds>=1000)return {...previous,valid:false,confirmations:0,pendingEnd:null}
-  const end=now+seconds*1000,gap=previous.lastReadAt===null?Infinity:now-previous.lastReadAt
-  const consistent=gap<2500&&previous.pendingEnd!==null&&Math.abs(end-previous.pendingEnd)<650&&previous.lastSeconds!==null&&seconds<previous.lastSeconds-.05
-  if(!consistent)return {...previous,lastReadAt:now,lastSeconds:seconds,pendingEnd:end,confirmations:0,valid:false}
-  const confirmations=previous.confirmations+1,valid=confirmations>=2
-  const sameCycle=previous.expiresAt!==null&&Math.abs(end-previous.expiresAt)<1800
-  return {lastReadAt:now,lastSeconds:seconds,pendingEnd:end,confirmations,valid,expiresAt:valid?(sameCycle?previous.expiresAt:end):previous.expiresAt,cycle:previous.cycle+(valid&&!sameCycle?1:0),alerted:sameCycle?previous.alerted:false}
+
+const END_TOLERANCE_MS = 650
+const FRAME_JITTER_MS = 150
+
+// pendingEnd belongs to the current run of OCR readings. Only a confirmed run
+// can set expiresAt, which then keeps time independently of further samples.
+export function advanceCountdown(previous: CountdownClock, seconds: number | null, now: number): CountdownClock {
+  const deadline = previous.expiresAt
+  const running = previous.valid && deadline !== null && now < deadline
+  if (seconds === null) return { ...previous, valid: running, confirmations: 0, pendingEnd: null }
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds >= 1000) {
+    return { ...previous, valid: false, confirmations: 0, pendingEnd: null }
+  }
+
+  const end = now + Math.round(seconds * 1000)
+  const gap = previous.lastReadAt === null ? Infinity : now - previous.lastReadAt
+  const consistent = gap < 2500 && previous.pendingEnd !== null &&
+    Math.abs(end - previous.pendingEnd) < END_TOLERANCE_MS &&
+    previous.lastSeconds !== null && seconds < previous.lastSeconds - .05
+  const confirmations = consistent ? previous.confirmations + 1 : 0
+  const sample = { lastReadAt: now, lastSeconds: seconds, pendingEnd: end, confirmations }
+  if (confirmations < 2) {
+    // A single misread must not cancel the alarm. A frozen display or two
+    // readings contradicting the old deadline pause it until reconfirmation.
+    const frozen = previous.pendingEnd !== null && seconds === previous.lastSeconds
+    const conflict = deadline !== null && previous.pendingEnd !== null &&
+      Math.abs(previous.pendingEnd - deadline) >= END_TOLERANCE_MS && Math.abs(end - deadline) >= END_TOLERANCE_MS
+    return { ...previous, ...sample, valid: running && !frozen && !conflict }
+  }
+
+  // Keep the existing timeout through normal frame jitter. Correct a drift
+  // only when two consecutive readings agree on the changed deadline.
+  const sameCycle = deadline !== null && Math.abs(end - deadline) < 1800
+  const correct = deadline !== null && Math.abs(end - deadline) > FRAME_JITTER_MS &&
+    previous.pendingEnd !== null && Math.abs(end - previous.pendingEnd) <= FRAME_JITTER_MS
+  const expiresAt = sameCycle && !correct ? deadline : end
+  return {
+    ...sample, valid: expiresAt > now, expiresAt,
+    cycle: previous.cycle + (sameCycle ? 0 : 1), alerted: sameCycle && previous.alerted,
+  }
 }
-export function takeCountdownAlert(clock:CountdownClock,threshold:number,now:number):boolean{
-  if(!clock.valid||clock.alerted||clock.expiresAt===null||clock.lastReadAt===null||now-clock.lastReadAt>2000||(clock.expiresAt-now)/1000>threshold)return false
-  clock.alerted=true
+
+export function takeCountdownAlert(clock: CountdownClock, threshold: number, now: number): boolean {
+  if (!clock.valid || clock.alerted || clock.expiresAt === null || clock.lastReadAt === null) return false
+  const remaining = clock.expiresAt - now
+  // Zero means "at expiry". Allow a little scheduling jitter only in this mode.
+  if (remaining > threshold * 1000 || (threshold === 0 ? remaining < -500 : remaining <= 0)) return false
+  clock.alerted = true
   return true
 }
