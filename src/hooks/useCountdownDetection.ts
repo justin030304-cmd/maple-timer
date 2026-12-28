@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
+import { captureArea, clipArea } from '../lib/searchFrame'
+import { normalizeROI } from '../lib/roi'
 import type { Monitor, ROI } from '../types'
 import { advanceCountdown, emptyCountdownClock, takeCountdownAlert } from '../lib/countdown'
 import type { CountdownBox, CountdownClock, CountdownReading } from '../lib/countdown'
@@ -7,57 +9,81 @@ export interface CountdownObservation { valid:boolean; expiresAt:number|null; la
 export function useCountdownDetection({stream,videoRef,monitor,onAlert}:{stream:MediaStream|null;videoRef:RefObject<HTMLVideoElement|null>;monitor?:Monitor;onAlert:(monitor:Monitor,expiresAt:number)=>void}){
   const [observation,setObservation]=useState<CountdownObservation>()
   const latest=useRef({monitor,onAlert});latest.current={monitor,onAlert}
-  const session=useRef<{source:MediaStream|null;id?:string;roiKey?:string;clock:CountdownClock}>({source:null,clock:emptyCountdownClock()})
-  const roiKey=JSON.stringify(monitor?.roi)
+  const session=useRef<{source:MediaStream|null;id?:string;clock:CountdownClock}>({source:null,clock:emptyCountdownClock()})
   useEffect(()=>{
     setObservation(undefined)
-    if(session.current.source!==stream||session.current.id!==monitor?.id||session.current.roiKey!==roiKey){
-      session.current={source:stream,id:monitor?.id,roiKey,clock:emptyCountdownClock()}
+    if(session.current.source!==stream||session.current.id!==monitor?.id){
+      session.current={source:stream,id:monitor?.id,clock:emptyCountdownClock()}
     }
     session.current.clock={...session.current.clock,valid:false,pendingEnd:null,confirmations:0}
     if(!stream||!monitor?.enabled)return
-    let disposed=false,timer:ReturnType<typeof setTimeout>,timeout:ReturnType<typeof setTimeout>,cached:CountdownBox|null=null
-    const worker=new Worker(new URL('../lib/countdownWorker.ts',import.meta.url),{type:'module'})
-    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true})!
-    const fail=(message:string)=>{
+    let disposed=false,timer:ReturnType<typeof setTimeout>,timeout:ReturnType<typeof setTimeout>
+    let worker:Worker|undefined,cached:CountdownBox|null=null
+    let width=0,height=0,misses=0,unreadable=0
+    const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true})!
+    const retry=(message:string)=>{
       if(disposed)return
+      clearTimeout(timeout)
+      worker?.terminate()
+      worker=undefined
+      cached=null
       session.current.clock={...session.current.clock,valid:false,pendingEnd:null,confirmations:0}
       setObservation({valid:false,expiresAt:null,lastReadAt:null,seconds:null,roi:null,detail:message,error:message})
+      timer=setTimeout(sample,1000)
     }
     const sample=()=>{
       if(disposed)return
       const video=videoRef.current
-      if(!video||video.readyState<2){timer=setTimeout(sample,500);return}
+      if(!video||video.readyState<2||!video.videoWidth||!video.videoHeight){timer=setTimeout(sample,500);return}
       try{
         const capturedAt=Date.now()
-        canvas.width=video.videoWidth;canvas.height=video.videoHeight;ctx.drawImage(video,0,0)
-        const frame=ctx.getImageData(0,0,canvas.width,canvas.height)
-        timeout=setTimeout(()=>{worker.terminate();fail('남은시간 분석 지연 · 모듈을 껐다 다시 켜 주세요.')},10000)
-        worker.onmessage=event=>{
+        if(width!==video.videoWidth||height!==video.videoHeight){
+          width=video.videoWidth;height=video.videoHeight
+          cached=null;misses=0;unreadable=0
+        }
+        const size={width,height}
+        // Try the usual HUD first, expand after a miss, then keep most idle
+        // scans narrow. Once located, read only the timer and a small margin.
+        const wide=misses%4===1
+        const area=cached
+          ? clipArea(size,cached.x-16*cached.scale,cached.y-16*cached.scale,cached.x+208*cached.scale,cached.y+54*cached.scale)
+          : wide ? {x:0,y:0,width,height} : clipArea(size,width*.25,0,width*.75+210,height*.32+55)
+        const frame=captureArea(ctx,video,size,area)
+        const local=cached&&{...cached,x:cached.x-area.x,y:cached.y-area.y}
+        const active=worker??=new Worker(new URL('../lib/countdownWorker.ts',import.meta.url),{type:'module'})
+        active.onerror=()=>{if(worker===active)retry('부스터 분석기를 자동으로 다시 시작합니다.')}
+        timeout=setTimeout(()=>retry('부스터 분석 지연 · 자동으로 다시 찾습니다.'),10000)
+        active.onmessage=event=>{
+          if(disposed||worker!==active)return
           clearTimeout(timeout)
-          if(disposed)return
-          if(event.data.error){fail(event.data.error);timer=setTimeout(sample,1000);return}
+          if(event.data.error){retry(event.data.error);return}
+          if(video.videoWidth!==width||video.videoHeight!==height){timer=setTimeout(sample,0);return}
           const {reading:result,box}=event.data as {reading:CountdownReading|null;box:CountdownBox|null}
           const reading=Date.now()-capturedAt<=2000?result:null
-          cached=box
+          unreadable=box&&!reading?unreadable+1:0
+          cached=box&&unreadable<5?{...box,x:box.x+area.x,y:box.y+area.y}:null
+          misses=cached?0:misses+1
           const clock=advanceCountdown(session.current.clock,reading?.seconds??null,capturedAt,reading?.wholeSeconds)
           session.current.clock=clock
           const tracking=reading?.wholeSeconds?'초 단위 감소 확인 · 종료 추적 중':'소수점 초 감소 확인 · 종료 추적 중'
           const detail=clock.valid
             ? clock.confirmations>=2?tracking:'숫자 재확인 중 · 자체 타이머로 추적 중'
-            : reading?'남은시간 감소를 연속 확인 중':box?'남은시간 숫자 판독 실패 · 알림 보류':'상단 중앙 남은시간 박스 찾는 중 · 못 찾으면 영역을 지정해 주세요'
+            : reading?'남은시간 감소를 연속 확인 중':box?'남은시간 숫자 판독 실패 · 알림 보류':'남은시간 박스를 자동으로 찾는 중'
           // Do not display a rejected suffix (e.g. 2.10 from 62.10) as the latest reading.
           const seconds=clock.pendingEnd===null?null:clock.lastSeconds
-          setObservation({valid:clock.valid,expiresAt:clock.expiresAt,lastReadAt:clock.lastReadAt,seconds,roi:reading?.roi??null,detail})
-          timer=setTimeout(sample,box?300:1000)
+          const roi=reading&&normalizeROI({
+            x:(area.x+reading.roi.x*area.width)/width,y:(area.y+reading.roi.y*area.height)/height,
+            width:reading.roi.width*area.width/width,height:reading.roi.height*area.height/height,
+          })
+          setObservation({valid:clock.valid,expiresAt:clock.expiresAt,lastReadAt:clock.lastReadAt,seconds,roi,detail})
+          timer=setTimeout(sample,cached||misses===1?300:1000)
         }
-        worker.postMessage({frame,roi:latest.current.monitor?.roi??null,cached},[frame.data.buffer])
-      }catch{fail('공유 화면을 읽지 못했습니다 · 알림 보류');timer=setTimeout(sample,1000)}
+        active.postMessage({frame,cached:local},[frame.data.buffer])
+      }catch{retry('공유 화면을 읽지 못했습니다 · 자동으로 다시 시도합니다.')}
     }
-    worker.onerror=()=>{clearTimeout(timeout);fail('남은시간 분석기가 중단되었습니다. 모듈을 껐다 다시 켜 주세요.')}
     sample()
-    return()=>{disposed=true;clearTimeout(timer);clearTimeout(timeout);worker.terminate()}
-  },[stream,videoRef,monitor?.id,monitor?.enabled,roiKey])
+    return()=>{disposed=true;clearTimeout(timer);clearTimeout(timeout);worker?.terminate()}
+  },[stream,videoRef,monitor?.id,monitor?.enabled])
 
   // Only a deadline or settings change needs a new timeout. A missing frame,
   // a slow worker and the dashboard's display ticks do not restart the alarm.
@@ -81,6 +107,6 @@ export function useCountdownDetection({stream,videoRef,monitor,onAlert}:{stream:
     }
     check()
     return () => clearTimeout(timer)
-  }, [stream, monitor?.id, monitor?.enabled, roiKey, expiresAt, threshold])
+  }, [stream, monitor?.id, monitor?.enabled, expiresAt, threshold])
   return observation
 }

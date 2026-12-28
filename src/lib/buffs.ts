@@ -117,15 +117,57 @@ const BUFF_SIZES=[
   32,20,24,27,28,29,30,31,33,34,35,36,37,38,39,40,41,42,43,44,45,46,48,52,56,60,64,
 ]
 
+/**
+ * A buff tile has dark horizontal rims even with digits over the icon.
+ * Locate the middle of likely rims once, then reuse them at every icon size.
+ * This is only a search shortcut. A hit still needs the palette, template,
+ * lookalike and consecutive-frame checks. Periodic dense retries cover faint
+ * borders in the usual buff list.
+ */
+function possibleBuffRims(frame:PixelFrame,brightness:Uint16Array){
+  const {width,height}=frame
+  const starts:number[]=[]
+  const bottoms=new Uint8Array(brightness.length)
+  const lastRow=new Int32Array(width).fill(-1)
+  for(let y=1;y<height-1;y++){
+    let hits=0,reverse=0
+    const offset=y*width
+    for(let x=0;x<width;x++){
+      const i=offset+x
+      const delta=brightness[i+width]-brightness[i-width]
+      hits+=Number(delta>=22*4)
+      reverse+=Number(delta<=-15*4)
+      if(x>=13){
+        const out=brightness[i+width-13]-brightness[i-width-13]
+        hits-=Number(out>=22*4)
+        reverse-=Number(out<=-15*4)
+      }
+      const mid=x-6
+      if(x>=12&&reverse>=8){
+        // Allow for antialiasing and rounding of the lower edge.
+        for(let d=-1;d<=6&&y+d<height;d++)bottoms[(y+d)*width+mid]=1
+      }
+      if(x<12||hits<10)continue
+      // The measured rim can sit a few pixels above/below the template.
+      for(let row=Math.max(lastRow[mid]+1,y-3);row<=Math.min(y+3,height-20);row++){
+        starts.push(row*width+mid)
+        lastRow[mid]=row
+      }
+    }
+  }
+  return {starts,bottoms}
+}
+
 /** A global shortlist can fill up with lookalikes in a wide capture. Check
- * every location with sparse samples, then use the same full identity tests
+ * likely locations with sparse samples, then use the same full identity tests
  * as live tracking. The timer itself never contributes to the search. */
-export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTarget[]=['potion','union-wealth']):BuffMatch[]{
+export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTarget[]=['potion','union-wealth'],framedOnly=false):BuffMatch[]{
   const result:BuffMatch[]=[]
   for(const target of ['potion','union-wealth'] as const){
     if(!targets.includes(target))continue
     const tile=target==='potion'?0:1
     const {brightness,neutral,color,patches}=prepareSearch(frame,templates,tile)
+    const rims=framedOnly?possibleBuffRims(frame,brightness):null
     const {xs,ys,minimum}=capPalette[tile]
     const values=new Float32Array(capPoints.length)
     let best:BuffMatch|null=null
@@ -135,7 +177,15 @@ export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTar
       const nw=offset(.1,.1),ne=offset(.9,.1),sw=offset(.1,.9),se=offset(.9,.9)
       const palette=ys.flatMap(y=>xs.map(x=>offset(x,y)))
       const cap=capPoints.map(({x,y})=>offset((x+.5)/32,(y+.5)/32))
-      for(let y=0;y<=frame.height-size;y++)for(let x=0;x<=frame.width-size;x++){
+      const half=Math.round(size/2)
+      const columns=frame.width-size+1,rows=frame.height-size+1
+      const count=rims?rims.starts.length:columns*rows
+      for(let n=0;n<count;n++){
+        const center=rims?rims.starts[n]:0
+        if(rims&&!rims.bottoms[center+size*frame.width])continue
+        const x=rims?center%frame.width-half:n%columns
+        const y=rims?Math.floor(center/frame.width):Math.floor(n/columns)
+        if(x<0||x>=columns||y>=rows)continue
         const start=y*frame.width+x
         if(neutral[start+nw]+neutral[start+ne]+neutral[start+sw]+neutral[start+se]<2)continue
         let colored=0

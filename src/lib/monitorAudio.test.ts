@@ -8,7 +8,7 @@ describe('independent monitor audio', () => {
     expect(defaultMonitorAudio('exp').sound).toBe('dingdong')
     expect(defaultMonitorAudio('buff').sound).toBe('inherit')
   })
-  it('migrates old settings without changing ROIs, mute, or idle thresholds', () => {
+  it('migrates old settings without changing the rune area, mute, or idle thresholds', () => {
     const original = {...DEFAULT_SETTINGS, soundEnabled:false, expIdleSec:37,
       monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,roi:{x:.1,y:.2,width:.3,height:.1}}))}
     const saved = loadSettings({getItem:()=>JSON.stringify({version:1,settings:original}),setItem:()=>{}})
@@ -37,10 +37,10 @@ describe('independent monitor audio', () => {
     expect(readMonitorAudio({volume:NaN},'exp').volume).toBe(1)
     expect(resolveMonitorAudio(DEFAULT_SETTINGS,'detected',{...DEFAULT_SETTINGS.monitors[0],audio:{...defaultMonitorAudio('rune'),speechText:''}}).text).toBe('detected')
   })
-  it('persists different audio profiles for two buff regions', () => {
+  it('persists different audio profiles for both automatic buffs', () => {
     let raw = ''
     const storage = {getItem:()=>raw,setItem:(_key:string,value:string)=>{raw=value}}
-    const settings = {...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors,
+    const settings = {...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff'),
       {id:'buff-exp',name:'비약',kind:'buff' as const,buffTarget:'potion' as const,roi:{x:.5,y:0,width:.5,height:.5},enabled:true,durationSec:60,warnBeforeSec:10,audio:{...defaultMonitorAudio('buff'),sound:'silent' as const}},
       {id:'buff-drop',name:'유니온의 부',kind:'buff' as const,buffTarget:'union-wealth' as const,roi:{x:.5,y:0,width:.5,height:.5},enabled:true,durationSec:60,warnBeforeSec:10},
     ]}

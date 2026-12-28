@@ -1,3 +1,4 @@
+import { BUFF_NAMES } from './buffs'
 import { readMonitorAudio } from './monitorAudio'
 import type { ModuleKind, Monitor, RuneDetectorSettings, Settings } from '../types'
 import { normalizeROI } from './roi'
@@ -17,6 +18,8 @@ export const DEFAULT_SETTINGS: Settings = {
     { id: 'rune', name: '룬', kind: 'rune', enabled: true, roi: null, durationSec: 900, warnBeforeSec: 30 },
     { id: 'exp', name: '경험치 변화', kind: 'exp', enabled: true, roi: null, durationSec: 60, warnBeforeSec: 10 },
     { id: 'countdown', name: '부스터', kind: 'countdown', enabled: true, roi: null, durationSec: 999, warnBeforeSec: 10 },
+    { id: 'buff-potion', name: BUFF_NAMES.potion, kind: 'buff', buffTarget: 'potion', enabled: true, roi: null, durationSec: 60, warnBeforeSec: 10 },
+    { id: 'buff-union', name: BUFF_NAMES['union-wealth'], kind: 'buff', buffTarget: 'union-wealth', enabled: true, roi: null, durationSec: 60, warnBeforeSec: 10 },
   ],
 }
 
@@ -44,7 +47,9 @@ function browserStorage(): StorageLike | null {
 function readMonitor(value: unknown): Monitor | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.id) || typeof value.name !== 'string' || !kinds.includes(value.kind as ModuleKind)) return null
   const durationSec = Math.round(bounded(value.durationSec, 300, 1, 86400))
-  const roi = isRecord(value.roi) ? normalizeROI({ x: Number(value.roi.x), y: Number(value.roi.y), width: Number(value.roi.width), height: Number(value.roi.height) }) : null
+  // Only the minimap and EXP bar have user-editable coordinates. Old crops
+  // must never constrain a fresh search for buffs or the countdown.
+  const roi = (value.kind === 'rune' || value.kind === 'exp') && isRecord(value.roi) ? normalizeROI({ x: Number(value.roi.x), y: Number(value.roi.y), width: Number(value.roi.width), height: Number(value.roi.height) }) : null
   return {
     id: value.id, name: value.name.trim().slice(0, 60) || '이름 없는 모듈', kind: value.kind as ModuleKind,
     enabled: typeof value.enabled === 'boolean' ? value.enabled : true,
@@ -61,17 +66,23 @@ export function loadSettings(storage: StorageLike | null = browserStorage()): Se
     const raw: unknown = JSON.parse(storage?.getItem(SETTINGS_KEY) ?? 'null')
     if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.settings)) return defaults
     const saved = raw.settings
-    const seen = new Set<string>()
-    const monitors = Array.isArray(saved.monitors) ? saved.monitors.slice(0, 50).map(readMonitor).filter((monitor): monitor is Monitor => {
-      if (!monitor || monitor.kind === 'booster' || (monitor.kind === 'buff' && !monitor.buffTarget) || seen.has(monitor.id)) return false
-      seen.add(monitor.id)
-      return true
-    }) : defaults.monitors
-    // Retain the working countdown monitor's ROI, audio and threshold; only its label changes.
-    for (const monitor of monitors) if (monitor.kind === 'countdown') monitor.name = '부스터'
-    // Core modules remain available even if old or manually edited storage omits them.
-    for (const core of defaults.monitors.filter(monitor => monitor.kind !== 'buff')) {
-      if (!monitors.some(monitor => monitor.kind === core.kind)) monitors.push(core)
+    const monitors: Monitor[] = []
+    const ids = new Set<string>()
+    const hasTarget = (item: Monitor) => monitors.some(m => m.kind === item.kind && m.buffTarget === item.buffTarget)
+    for (const value of Array.isArray(saved.monitors) ? saved.monitors.slice(0, 50) : []) {
+      const item = readMonitor(value)
+      if (!item || ids.has(item.id) || item.kind === 'booster' || (item.kind === 'buff' && !item.buffTarget)) continue
+      // Old versions allowed selecting the same target in multiple rows.
+      if (hasTarget(item)) continue
+      if (item.kind === 'countdown') item.name = '부스터'
+      monitors.push(item)
+      ids.add(item.id)
+    }
+    for (const core of defaults.monitors) {
+      if (hasTarget(core)) continue
+      while (ids.has(core.id)) core.id += '-default'
+      monitors.push(core)
+      ids.add(core.id)
     }
     return {
       // Apply the louder master level once; preserve explicit zero/mute and

@@ -13,30 +13,75 @@ const white=(f:PixelFrame,x:number,y:number)=>{
 const points:{x:number;y:number;on:boolean}[]=[]
 for(let y=1;y<17;y+=2)for(let x=1;x<67;x+=2)points.push({x,y,on:COUNTDOWN_HEADER[y*68+x]==='1'})
 const positive=points.filter(p=>p.on),negative=points.filter(p=>!p.on)
-function headerScore(frame:PixelFrame,box:CountdownBox,coarse=false){
-  const stride=coarse?5:1
-  let yes=0,no=0,ny=0,nn=0
-  for(let i=0;i<positive.length;i+=stride){const p=positive[i];ny++;if(white(frame,box.x+p.x*box.scale,box.y+p.y*box.scale))yes++}
-  for(let i=0;i<negative.length;i+=stride){const p=negative[i];nn++;if(!white(frame,box.x+p.x*box.scale,box.y+p.y*box.scale))no++}
-  return (yes/ny+no/nn)/2
+function headerScore(frame:PixelFrame,box:CountdownBox){
+  let yes=0,no=0
+  for(let i=0;i<positive.length;i++){const p=positive[i];if(white(frame,box.x+p.x*box.scale,box.y+p.y*box.scale))yes++}
+  for(let i=0;i<negative.length;i++){const p=negative[i];if(!white(frame,box.x+p.x*box.scale,box.y+p.y*box.scale))no++}
+  return (yes/positive.length+no/negative.length)/2
+}
+
+// Expanded searches use exactly the same sparse header samples as the
+// central search. Precompute their offsets and reject an impossible score
+// early, before sampling the rest of the header or decoding any digits.
+const brightSamples=positive.filter((_,i)=>i%5===0)
+const darkSamples=negative.filter((_,i)=>i%5===0)
+function whiteMask(frame:PixelFrame){
+  const length=frame.width*frame.height
+  const mask=new Uint32Array(Math.ceil(length/32)+1)
+  let count=0
+  for(let i=0;i<length;i++){
+    const p=i*4
+    if(frame.data[p]>145&&frame.data[p+1]>145&&frame.data[p+2]>145){mask[i>>>5]|=1<<(i&31);count++}
+  }
+  return count>0&&count<length?mask:null
 }
 
 /** Finds the static clock/남은시간 label, rather than treating arbitrary digits as a timer. */
 export function findCountdownBox(frame:PixelFrame,roi:ROI|null=null,cached?:CountdownBox|null):CountdownBox|null{
   if(cached&&headerScore(frame,cached)>(cached.scale<1?.8:.88))return cached
+  const mask=whiteMask(frame)
+  if(!mask)return null
   const region=roi??{x:.25,y:0,width:.5,height:.32}
   const left=Math.max(0,Math.floor(region.x*frame.width)),top=Math.max(0,Math.floor(region.y*frame.height))
   const right=Math.min(frame.width,(region.x+region.width)*frame.width),bottom=Math.min(frame.height,(region.y+region.height)*frame.height)
   const candidates:{box:CountdownBox;score:number}[]=[]
   for(const scale of [1,1.25,.8,1.5,.65,2,.5]){
     const step=Math.max(1,Math.floor(scale))
-    for(let y=top;y<bottom-18*scale;y+=step)for(let x=left;x<right-68*scale;x+=step){
-      const box={x,y,scale}
-      if(headerScore(frame,box,true)<.79)continue
-      const score=headerScore(frame,box)
-      if(score<.8)continue
-      if(score>(scale<1?.82:.94)&&readCountdown(frame,box))return box
-      if(candidates.length<8||score>candidates[candidates.length-1].score){candidates.push({box,score});candidates.sort((a,b)=>b.score-a.score);candidates.length=Math.min(8,candidates.length)}
+    const offset=({x,y}:{x:number;y:number})=>Math.round(y*scale)*frame.width+Math.round(x*scale)
+    const bright=brightSamples.map(offset),dark=darkSamples.map(offset)
+    // The .79 cutoff requires at least 7 of 12 bright samples even if
+    // every dark sample is perfect. Count 32 horizontal positions together
+    // using one bit plane per place value (ones, twos, fours, eights).
+    for(let y=top;y<bottom-18*scale;y+=step)for(let base=left;base<right-68*scale;base+=32){
+      const start=y*frame.width+base
+      let ones=0,twos=0,fours=0,eights=0
+      for(let i=0;i<bright.length;i++){
+        const p=start+bright[i],shift=p&31,word=p>>>5
+        const bits=shift ? (mask[word]>>>shift)|(mask[word+1]<<(32-shift)) : mask[word]
+        const carry=ones&bits,pairs=twos&carry
+        ones^=bits;twos^=carry;eights|=fours&pairs;fours^=pairs
+      }
+      let possible=eights|(fours&twos&ones)
+      if(step===2)possible&=0x55555555
+      while(possible){
+        // Visit surviving bits left to right, as in the pixel-by-pixel scan.
+        const bit=31-Math.clz32(possible&-possible),x=base+bit
+        possible&=possible-1
+        if(x>=right-68*scale)break
+        const hits=((ones>>>bit)&1)+2*((twos>>>bit)&1)+4*((fours>>>bit)&1)+8*((eights>>>bit)&1)
+        const limit=(hits/bright.length-.58)*dark.length
+        let lit=0
+        for(let i=0;i<dark.length&&lit<=limit;i++){
+          const p=start+bit+dark[i]
+          lit+=(mask[p>>>5]>>>(p&31))&1
+        }
+        if(lit>limit)continue
+        const box={x,y,scale}
+        const score=headerScore(frame,box)
+        if(score<.8)continue
+        if(score>(scale<1?.82:.94)&&readCountdown(frame,box))return box
+        if(candidates.length<8||score>candidates[candidates.length-1].score){candidates.push({box,score});candidates.sort((a,b)=>b.score-a.score);candidates.length=Math.min(8,candidates.length)}
+      }
     }
   }
   let best:CountdownBox|null=null,bestScore=.8

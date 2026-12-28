@@ -38,7 +38,7 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
   }
   if (!monitor.enabled) return { ...base, status: 'disabled', detail: '모듈이 꺼져 있습니다' }
   if (!options.hasSource) return { ...base, status: 'waiting', detail: '화면 공유를 시작해 주세요' }
-  if (!monitor.roi && monitor.kind !== 'countdown') return { ...base, status: 'unconfigured', detail: '화면에서 인식 영역을 지정해 주세요' }
+  if (!monitor.roi && (monitor.kind === 'rune' || monitor.kind === 'exp')) return { ...base, status: 'unconfigured', detail: '화면에서 인식 영역을 지정해 주세요' }
   if (monitor.kind === 'rune') {
     if (options.rune?.frameError) return { ...base, status: 'error', detail: options.rune.frameError }
     if (!options.rune) return { ...base, status: 'waiting', detail: '미니맵 분석 · 첫 프레임 대기 중' }

@@ -92,7 +92,7 @@ describe('buff expiry clustering',()=>{
 })
 
 describe('identified buff display before seconds tracking',()=>{
- const monitor:Monitor={id:'union',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}
+ const monitor:Monitor={id:'union',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:null,durationSec:60,warnBeforeSec:10}
  const buff={identified:true,seconds:543,valid:false,expiresAt:null,lastReadAt:1000,detail:'아이콘 감지됨 · 9:03 남음 · 59초 이하에서 종료 추적'}
  it('shows a fresh nine-minute reading as identified without starting an alert clock',()=>{
   const runtime=timerRuntime(monitor,null,1500,{hasSource:true,expIdleSec:60,buff})

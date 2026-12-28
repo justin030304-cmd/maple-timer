@@ -126,12 +126,14 @@ function memoryStorage(initial = '') {
 }
 
 describe('persistent settings', () => {
-  it('migrates existing version-one preferences without resetting monitors or regions', () => {
+  it('fills missing automatic targets and clears only obsolete coordinates', () => {
     const previous = { volume: 0.2, soundEnabled: false, expIdleSec: 45, monitors: [{ ...monitor, id: 'custom-buff', buffTarget: 'potion' as const }, ...DEFAULT_SETTINGS.monitors.filter(item => item.kind !== 'buff')] }
     const storage = memoryStorage(JSON.stringify({ version: 1, settings: previous }))
     const loaded = loadSettings(storage)
-    expect(loaded).toMatchObject({ ...previous, volume: 1, voiceURI: '', speechRate: 1, notificationSound: 'speech', runeDetection: { minSize: 5, maxSize: 36, minScore: 0.7 } })
-    expect(loaded.monitors[0].roi).toEqual(monitor.roi)
+    expect(loaded).toMatchObject({ soundEnabled: false, expIdleSec: 45, volume: 1, voiceURI: '', speechRate: 1, notificationSound: 'speech', runeDetection: { minSize: 5, maxSize: 36, minScore: 0.7 } })
+    expect(loaded.monitors[0]).toEqual({ ...previous.monitors[0], roi: null })
+    expect(loaded.monitors.filter(m => m.kind === 'buff').map(m => m.buffTarget)).toEqual(['potion','union-wealth'])
+    expect(loaded.monitors.at(-1)).toMatchObject({ enabled:true, roi:null, warnBeforeSec:10 })
   })
   it('preserves the selected speech voice and bounds invalid speech preferences', () => {
     const storage = memoryStorage(JSON.stringify({ version: 1, settings: { voiceURI: 'Microsoft SunHi Korean', speechRate: 9, notificationSound: 'invalid', monitors: DEFAULT_SETTINGS.monitors } }))
@@ -153,7 +155,7 @@ describe('persistent settings', () => {
   })
   it('roundtrips settings and custom buffs', () => {
     const storage = memoryStorage()
-    const settings = { ...DEFAULT_SETTINGS, volume: 0.3, monitors: [...DEFAULT_SETTINGS.monitors, { ...monitor, id: 'custom-buff', buffTarget: 'potion' as const }] }
+    const settings = { ...DEFAULT_SETTINGS, volume: 0.3, monitors: DEFAULT_SETTINGS.monitors.map(m => m.buffTarget === 'potion' ? { ...m, id: 'custom-buff', name: '테스트', enabled: false, warnBeforeSec: 22 } : m) }
     expect(saveSettings(settings, storage)).toBe(true)
     expect(loadSettings(storage)).toEqual(settings)
   })
@@ -163,9 +165,9 @@ describe('persistent settings', () => {
     const union:Monitor={...monitor,id:'union',name:'유니온의 부',buffTarget:'union-wealth'}
     const storage=memoryStorage(JSON.stringify({version:1,settings:{...DEFAULT_SETTINGS,monitors:[booster,potion,union,{...monitor,id:'legacy-booster',kind:'booster'},{...monitor,id:'manual-buff'}]}}))
     const loaded=loadSettings(storage)
-    expect(loaded.monitors.find(m=>m.id===booster.id)).toEqual({...booster,name:'부스터'})
-    expect(loaded.monitors.find(m=>m.id===potion.id)).toEqual(potion)
-    expect(loaded.monitors.find(m=>m.id===union.id)).toEqual(union)
+    expect(loaded.monitors.find(m=>m.id===booster.id)).toEqual({...booster,name:'부스터',roi:null})
+    expect(loaded.monitors.find(m=>m.id===potion.id)).toEqual({...potion,roi:null})
+    expect(loaded.monitors.find(m=>m.id===union.id)).toEqual({...union,roi:null})
     expect(loaded.monitors.some(m=>m.kind==='booster'||(m.kind==='buff'&&!m.buffTarget))).toBe(false)
     saveSettings(loaded,storage)
     expect(loadSettings(storage)).toEqual(loaded)
@@ -212,7 +214,16 @@ describe('persistent settings', () => {
     const loaded = loadSettings(storage)
     expect(loaded.volume).toBe(1)
     expect(loaded.expIdleSec).toBe(5)
-    expect(loaded.monitors.map(item => item.kind)).toEqual(['rune', 'exp', 'countdown'])
+    expect(loaded.monitors.map(item => item.kind)).toEqual(['rune', 'exp', 'countdown', 'buff', 'buff'])
+  })
+  it('keeps existing toggles and names without duplicating a target or ID', () => {
+    const potion={...monitor,id:'buff-union',buffTarget:'potion',enabled:false,name:'내 비약'}
+    const exp={...monitor,id:'exp',kind:'exp'}
+    const loaded=loadSettings(memoryStorage(JSON.stringify({version:1,settings:{monitors:[potion,{...potion,id:'other'},exp]}})))
+    expect(loaded.monitors.filter(m=>m.buffTarget==='potion')).toEqual([{...potion,roi:null}])
+    expect(loaded.monitors.find(m=>m.kind==='exp')).toEqual(exp)
+    expect(loaded.monitors.filter(m=>m.buffTarget==='union-wealth')).toHaveLength(1)
+    expect(new Set(loaded.monitors.map(m=>m.id)).size).toBe(5)
   })
   it('rejects malformed monitors and duplicate IDs', () => {
     const storage = memoryStorage(JSON.stringify({ version: 1, settings: { monitors: [null, { id: 'broken' }, {...monitor,buffTarget:'potion'}, {...monitor,buffTarget:'potion'}] } }))

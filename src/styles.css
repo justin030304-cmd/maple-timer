@@ -198,7 +198,6 @@ main { max-width: 1510px; margin: 0 auto; padding: 35px 34px 94px; }
 .monitor-settings .checkbox-label { display: flex; align-items: center; gap: 8px; margin-top: 13px; font-size: 12px; }
 .checkbox-label input { margin: 0; flex-shrink: 0; }
 .monitor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-.monitor-actions .danger { margin-left: auto; color: #8f6b55; }
 .monitor-actions .text-button { font-size: 11px; }
 .empty-buff { width: calc(100% - 36px); margin: 0 18px 17px; border-style: dashed; font-size: 13px; }
 footer { display: flex; justify-content: space-between; gap: 14px; margin-top: 30px; padding-top: 20px; border-top: 1px solid #e6eddf; }
@@ -423,3 +422,6 @@ main { max-width: 1308px; padding: 25px 24px 90px; }
 
 .modal > .volume-label + .volume-label { margin-top: 18px; }
 .modal > .volume-label > div { margin: 10px 0 6px; }
+
+.monitor-bottom .auto-mode { display: inline-flex; align-items: center; gap: 6px; color: #397354; font-size: 13px; font-weight: 600; }
+.monitor-item.disabled .auto-mode { color: #78857e; }

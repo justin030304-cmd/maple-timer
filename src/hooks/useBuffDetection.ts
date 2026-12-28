@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import type { Monitor } from '../types'
+import { captureArea, clipArea } from '../lib/searchFrame'
+import type { Monitor, ROI } from '../types'
 import { advanceBuffClock, BUFF_NAMES, clusterBuffAlerts, emptyBuffClock, verifyBuffEdges, relocateBuff, recognizeBuffTime, hasWhiteMinuteLabel, advanceBuffIdentity } from '../lib/buffs'
 import type { BuffClock, BuffMatch, BuffTimeReading, BuffIdentity } from '../lib/buffs'
 import { BUFF_DIGIT_MODEL } from '../lib/buffDigitModel'
 import templateURL from '../assets/buff-targets.png'
-export interface BuffObservation { clock:BuffClock; detail:string; score:number|null; number:number|null; candidate:BuffMatch|null; time?:BuffTimeReading|null; loading?:boolean; error?:string }
+export interface BuffObservation { clock:BuffClock; detail:string; score:number|null; number:number|null; candidate:BuffMatch|null; roi?:ROI; time?:BuffTimeReading|null; loading?:boolean; error?:string }
 
 export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:MediaStream|null;videoRef:RefObject<HTMLVideoElement|null>;monitors:Monitor[];onAlert:(monitors:Monitor[],endedId?:string)=>void}){
   const [observations,setObservations]=useState<Record<string,BuffObservation>>({})
   const latest=useRef({monitors,onAlert});latest.current={monitors,onAlert}
   const session=useRef<{source:MediaStream|null;clocks:Record<string,BuffClock>;targets:Record<string,string>;notified:Set<string>;history:{expiresAt:number;warnBeforeSec:number}[]}>({source:null,clocks:{},targets:{},notified:new Set(),history:[]})
-  const key=JSON.stringify(monitors.filter(m=>m.buffTarget).map(m=>[m.id,m.buffTarget,m.enabled,m.roi,m.warnBeforeSec]))
+  const key=JSON.stringify(monitors.filter(m=>m.buffTarget).map(m=>[m.id,m.buffTarget,m.enabled,m.warnBeforeSec]))
   useEffect(()=>{
     setObservations({})
     if(session.current.source!==stream)session.current={source:stream,clocks:{},targets:{},notified:new Set(),history:[]}
-    const targets=latest.current.monitors.filter(m=>m.buffTarget&&m.enabled&&m.roi)
+    const targets=latest.current.monitors.filter(m=>m.buffTarget&&m.enabled)
     if(!stream||!targets.length)return
     let disposed=false
     const timers=new Map<string,ReturnType<typeof setTimeout>>()
@@ -25,7 +26,8 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
     const identities:Record<string,BuffIdentity & {firstRead?:BuffClock}>={}
     const unionEndings=new Map<string,{expiresAt:number;fadedFrames:number}>()
     const localMisses=new Map<string,number>()
-    const initialSearches=new Set<string>()
+    const searchMisses=new Map<string,number>()
+    const resolutions=new Map<string,string>()
     const crop=document.createElement('canvas'),ctx=crop.getContext('2d',{willReadFrequently:true})!
     let requestId=0
     const pending=new Map<number,{owner:string;resolve:(matches:BuffMatch[])=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>()
@@ -50,35 +52,53 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
       worker.onerror=()=>stopWorker(owner,worker,'버프 분석기가 중단되어 다시 시도합니다.')
       return worker
     }
-    const parse=(frame:ImageData,templates:ImageData,monitor:Monitor)=>new Promise<BuffMatch[]>((resolve,reject)=>{
+    const parse=(frame:ImageData,templates:ImageData,monitor:Monitor,framedOnly:boolean)=>new Promise<BuffMatch[]>((resolve,reject)=>{
       const worker=workerFor(monitor.id),id=++requestId
       pending.set(id,{owner:monitor.id,resolve,reject,timer:setTimeout(()=>{
-        stopWorker(monitor.id,worker,'버프 분석 시간이 초과되어 다시 시도합니다. 반복되면 영역을 좁혀 주세요.')
+        stopWorker(monitor.id,worker,'버프 분석 시간이 초과되어 자동으로 다시 찾습니다.')
       },15000)})
-      worker.postMessage({id,frame,templates,targets:[monitor.buffTarget!]})
+      worker.postMessage({id,frame,templates,targets:[monitor.buffTarget!],framedOnly})
     })
     // Each target samples independently: an absent Union search must not stall
     // a visible potion's fresh reads or its ten-second warning.
     const sample=async(templates:ImageData,original:Monitor)=>{
       if(disposed)return
       const next:Record<string,BuffObservation>={}
-      const monitor=latest.current.monitors.find(m=>m.id===original.id)??original,roi=monitor.roi!,source=videoRef.current
+      const monitor=latest.current.monitors.find(m=>m.id===original.id)??original,source=videoRef.current
       let now=Date.now()
       let ended=false
       let waitingForFrame=false
       let retryInitialSearch=false
-      const previous=clocks[monitor.id]??emptyBuffClock()
+      let previous=clocks[monitor.id]??emptyBuffClock()
       try{
-        if(!source||source.readyState<2){
+        if(!source||source.readyState<2||!source.videoWidth||!source.videoHeight){
           waitingForFrame=true
           throw new Error('버프 감시 화면을 읽을 수 없습니다.')
         }
-        const scale=Math.min(1,960/(roi.width*source.videoWidth))
-        crop.width=Math.max(1,Math.round(roi.width*source.videoWidth*scale));crop.height=Math.max(1,Math.round(roi.height*source.videoHeight*scale))
-        ctx.drawImage(source,roi.x*source.videoWidth,roi.y*source.videoHeight,roi.width*source.videoWidth,roi.height*source.videoHeight,0,0,crop.width,crop.height)
-        const image=ctx.getImageData(0,0,crop.width,crop.height)
+        const resolution=source.videoWidth+'x'+source.videoHeight
+        if(resolutions.get(monitor.id)!==resolution){
+          resolutions.set(monitor.id,resolution)
+          positions[monitor.id]=undefined
+          identities[monitor.id]={candidate:null,frames:0}
+          unionEndings.delete(monitor.id)
+          localMisses.delete(monitor.id)
+          searchMisses.delete(monitor.id)
+          previous={...previous,valid:false,pendingEnd:null,lastNumber:null,lastNumberAt:null,drops:0}
+          clocks[monitor.id]=previous
+        }
+        // Use one pixel grid for the normal quadrant, expanded search and
+        // small tracking crops. No location survives a new capture size.
+        const scale=Math.min(1,1920/source.videoWidth)
+        const width=Math.round(source.videoWidth*scale),height=Math.round(source.videoHeight*scale)
+        const size={width,height}
+        const slot=positions[monitor.id]
+        const attempts=searchMisses.get(monitor.id)??0
+        const wide=!!slot||attempts%4===1
+        const searchArea=wide?{x:0,y:0,width,height}:clipArea(size,width/2,0,width,height/2)
+        let area=slot?clipArea(size,slot.x-slot.size-4,slot.y-2*slot.size-4,slot.x+2*slot.size+4,slot.y+3*slot.size+4):searchArea
+        let image=captureArea(ctx,source,size,area)
         now=Date.now()
-        let found=positions[monitor.id]
+        let found=slot&&{...slot,x:slot.x-area.x,y:slot.y-area.y}
         if(found&&!verifyBuffEdges(image,templates,found))found=relocateBuff(image,templates,found)??undefined
         if(!found){
           const misses=localMisses.get(monitor.id)??0
@@ -96,20 +116,33 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
           // Other targets may finish while this full search is in flight.
           // They must not alert using this target's now-unverified old clock.
           const held={...previous,valid:false};clocks[monitor.id]=held
-          setObservations(current=>({...current,[monitor.id]:{clock:held,detail:'대상 아이콘을 다시 찾는 중 · 알림 보류',score:null,number:null,candidate:null}}))
-          const matches=await parse(image,templates,monitor)
-          if(disposed)return
-          found=matches.find(match=>match.target===monitor.buffTarget)
-          if(!initialSearches.has(monitor.id)){
-            // Sharing can first deliver a blank frame while the game feed starts.
-            initialSearches.add(monitor.id)
-            retryInitialSearch=!found
+          setObservations(current=>({...current,[monitor.id]:{clock:held,detail:'버프 아이콘 자동 탐색 중 · 알림 보류',score:null,number:null,candidate:null}}))
+          if(slot){
+            area=searchArea
+            image=captureArea(ctx,source,size,area)
+            now=Date.now()
           }
+          // A wider quick pass handles shifted game windows. Periodically
+          // retry the usual quadrant without requiring a visible tile rim.
+          const dense=!wide&&attempts%8===2
+          const matches=await parse(image,templates,monitor,!dense)
+          if(disposed)return
+          if(resolution!==source.videoWidth+'x'+source.videoHeight){
+            timers.set(monitor.id,setTimeout(()=>void sample(templates,original),0))
+            return
+          }
+          found=matches.find(match=>match.target===monitor.buffTarget)
+          // Only the first blank frame needs a fast retry. Keep a confirmed
+          // removal visible through the normal idle interval, including when
+          // a new Union buff is applied immediately in the same slot.
+          retryInitialSearch=!slot&&!found&&attempts===0
         }
         localMisses.delete(monitor.id)
-        positions[monitor.id]=found
+        searchMisses.set(monitor.id,found?0:attempts+1)
+        const position=found&&{...found,x:found.x+area.x,y:found.y+area.y}
+        positions[monitor.id]=position
         const priorIdentity=identities[monitor.id]
-        const identity=advanceBuffIdentity(priorIdentity??{candidate:null,frames:0},found??null)
+        const identity=advanceBuffIdentity(priorIdentity??{candidate:null,frames:0},position??null)
         identities[monitor.id]=identity
         const confirmed=identity.frames>=2
         let number:number|null=null,time:BuffTimeReading|null=null,detail=found?'아이콘 확인 · 초 단위 숫자 대기':'대상 아이콘을 찾는 중'
@@ -161,7 +194,9 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
         if(clock.error){detail=clock.error;number=null;time=null}
         else if(ended)detail='유니온의 부 종료 확인'
         else if(clock.valid)detail='종료 시점 추적 중'
-        next[monitor.id]={clock,detail,score:found?.score??null,number,time,candidate:confirmed?found??null:null}
+        const candidate=confirmed&&position?position:null
+        const roi=candidate?{x:candidate.x/width,y:candidate.y/height,width:candidate.size/width,height:candidate.size/height}:undefined
+        next[monitor.id]={clock,detail,score:found?.score??null,number,time,candidate,roi}
       }catch(error){
         ended=false
         identities[monitor.id]={candidate:null,frames:0}
@@ -188,10 +223,16 @@ export function useBuffDetection({stream,videoRef,monitors,onAlert}:{stream:Medi
       const firstMatch=identities[monitor.id]?.frames===1
       const {clock}=next[monitor.id]
       const confirming=clock.pendingEnd!==null&&!clock.valid
-      let delay=positions[monitor.id]?800:2500
+      let delay=positions[monitor.id]?800:2000
       if(waitingForFrame||retryInitialSearch||firstMatch)delay=250
       else if(fading)delay=200
       else if(positions[monitor.id]&&confirming)delay=400
+      // Recheck the live icon at the warning deadline instead of waiting
+      // up to one more 800 ms poll. This never bypasses the identity gates.
+      if(clock.valid&&clock.expiresAt!==null&&monitor.warnBeforeSec>0){
+        const untilWarning=clock.expiresAt-monitor.warnBeforeSec*1000-alertNow
+        if(untilWarning>0)delay=Math.min(delay,Math.ceil(untilWarning))
+      }
       timers.set(monitor.id,setTimeout(()=>void sample(templates,original),delay))
     }
     void(async()=>{

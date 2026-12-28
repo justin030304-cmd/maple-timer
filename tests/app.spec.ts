@@ -235,13 +235,19 @@ test('independent module toggles survive reload', async ({ page }) => {
   await expect(page.getByRole('switch', { name: '경험치 변화 활성화', exact: true })).toBeChecked()
 })
 
-test('keeps only supported automatic quadrant buffs and preserves their settings', async ({ page }) => {
+test('automatically enables both supported buffs and preserves per-target settings', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('button', {name:'새 버프 추가',exact:true})).toHaveCount(0)
   await expect(card(page,'경험치 쿠폰')).toHaveCount(0)
   await expect(card(page,'재물 획득의 비약')).toHaveCount(0)
   await expect(page.getByRole('heading',{name:'부스터 알림',exact:true})).toHaveCount(1)
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
+  await expect(page.getByRole('button',{name:'비약·유니온의 부 등록'})).toHaveCount(0)
+  await expect(page.locator('.roi-chips button')).toHaveText(['룬','경험치 변화'])
+  for(const name of ['비약','유니온의 부','부스터']){
+    await expect(card(page,name).getByRole('switch')).toBeChecked()
+    await expect(card(page,name).getByText('자동 인식',{exact:true})).toBeVisible()
+    await expect(card(page,name).locator('.roi-link')).toHaveCount(0)
+  }
   const buff=card(page,'비약')
   await expect(page.locator('.kind-buff')).toHaveCount(2)
   await buff.getByRole('button',{name:'비약',exact:true}).click()
@@ -250,10 +256,12 @@ test('keeps only supported automatic quadrant buffs and preserves their settings
   await page.reload()
   await buff.getByRole('button',{name:'비약',exact:true}).click()
   await expect(buff.getByRole('spinbutton',{name:'미리 알림 (초)',exact:true})).toHaveValue('15')
-  expect((await stored(page)).monitors.find((m:{buffTarget?:string})=>m.buffTarget==='potion').roi).toEqual({x:.5,y:0,width:.5,height:.5})
-  await buff.getByRole('button',{name:'비약 삭제',exact:true}).click()
+  expect((await stored(page)).monitors.find((m:{buffTarget?:string})=>m.buffTarget==='potion').roi).toBeNull()
+  await expect(buff.getByRole('button',{name:'영역 초기화'})).toHaveCount(0)
+  await buff.getByRole('switch').click()
   await page.reload()
-  await expect(card(page,'비약')).toHaveCount(0)
+  await expect(buff.getByRole('switch')).not.toBeChecked()
+  await expect(card(page,'유니온의 부').getByRole('switch')).toBeChecked()
   await expect(card(page,'유니온의 부')).toHaveCount(1)
 })
 
@@ -1083,7 +1091,7 @@ test('buff matcher distinguishes supplied potion and union icons and the digit m
 test('two tracked buffs group into one ten-second alert and losing the shared source suppresses further alerts',async({page})=>{
   test.setTimeout(40_000)
   await mockCapture(page);await mockSpeech(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await page.getByRole('button',{name:'소리 알림 활성화',exact:true}).click()
   await beginCapture(page)
@@ -1110,7 +1118,6 @@ test('two tracked buffs group into one ten-second alert and losing the shared so
     }
     draw();window.__experienceAnimation=window.setInterval(draw,180)
   })
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
 
   const potion=card(page,'비약'),union=card(page,'유니온의 부')
   await expect(potion.locator('.timer-digits')).toHaveText(/^00:/,{timeout:15000})
@@ -1131,7 +1138,7 @@ test('potion detection recovers from a failed buff worker without restarting sha
   await page.addInitScript(({ key, settings }) => localStorage.setItem(key, JSON.stringify({ version: 1, settings })), {
     key: SETTINGS_KEY,
     settings: { ...DEFAULT_SETTINGS, soundEnabled: false, monitors: [
-      ...DEFAULT_SETTINGS.monitors.map(m => ({ ...m, enabled: false })),
+      ...DEFAULT_SETTINGS.monitors.filter(m => m.buffTarget !== 'potion').map(m => ({ ...m, enabled: false })),
       { id: 'potion-retry', name: '비약', kind: 'buff', buffTarget: 'potion', enabled: true,
         roi: { x: .5, y: 0, width: .5, height: .5 }, durationSec: 60, warnBeforeSec: 10 },
     ] },
@@ -1158,7 +1165,7 @@ test('potion detection recovers from a failed buff worker without restarting sha
 
 test('recorded yellow mm:ss overlays identify the potion and exclude a different emblem',async({page})=>{
   await mockCapture(page);await mockSpeech(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await beginCapture(page)
   await page.evaluate(async()=>{
@@ -1168,7 +1175,6 @@ test('recorded yellow mm:ss overlays identify the potion and exclude a different
     const draw=()=>{ctx.fillStyle='#151e19';ctx.fillRect(0,0,1280,720);ctx.drawImage(video,700,80);capture.track.requestFrame?.();if(!video.ended)requestAnimationFrame(draw)}
     draw()
   })
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
   const potion=card(page,'비약'),union=card(page,'유니온의 부')
   await expect(potion.getByText('아이콘 감지됨',{exact:true})).toBeVisible()
   await expect(union.getByText('아이콘 감지됨',{exact:true})).toHaveCount(0)
@@ -1238,10 +1244,9 @@ test('standalone bells retain their saved boost and switching back to speech add
 
 test('recorded absent union never identifies or alerts while an active potion with white minutes stays waiting',async({page})=>{
   await mockCapture(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await beginCapture(page)
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
   await page.evaluate(async()=>{
     const state=window as unknown as {unionFalseDetections:number;unionObserver:MutationObserver}
     state.unionFalseDetections=0
@@ -1269,10 +1274,9 @@ test('recorded absent union never identifies or alerts while an active potion wi
 test('recorded covered potion survives row reordering without inventing union or an early expiry alert',async({page})=>{
   test.setTimeout(40000)
   await mockCapture(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await beginCapture(page)
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
   await page.evaluate(async()=>{
     const state=window as unknown as {unionFalseDetections:number;unionObserver:MutationObserver}
     state.unionFalseDetections=0
@@ -1404,10 +1408,9 @@ test('recorded EXP changes keep monitoring active while confirmations suppress p
 test('recorded small Union stays identified through the clip and clears when the shared icon disappears',async({page})=>{
   test.setTimeout(35000)
   await mockCapture(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await beginCapture(page)
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
   await page.evaluate(async()=>{
     const state=window as unknown as {unionVideoEnded:boolean;unionStatuses:string[]}
     state.unionVideoEnded=false;state.unionStatuses=[]
@@ -1443,10 +1446,9 @@ test('recorded small Union stays identified through the clip and clears when the
 test('recorded Union minute overlay remains identified and reads nine minutes without an expiry alert',async({page})=>{
   test.setTimeout(35000)
   await mockCapture(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false}))}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await beginCapture(page)
-  await page.getByRole('button',{name:'비약·유니온의 부 등록',exact:true}).click()
   await page.evaluate(async()=>{
     const state=window as unknown as {unionOverlayEnded:boolean;unionOverlayStates:string[]}
     state.unionOverlayEnded=false;state.unionOverlayStates=[]
@@ -1480,7 +1482,7 @@ test('recorded Union minute overlay remains identified and reads nine minutes wi
 test('an unreadable Union timer preserves a freshly verified icon and recovers before clearing on removal',async({page})=>{
   test.setTimeout(30000)
   await mockCapture(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,soundEnabled:false,monitors:[...DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false})),{id:'union-unreadable',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}]}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,soundEnabled:false,monitors:[...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff').map(m=>({...m,enabled:false})),{id:'union-unreadable',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}]}})
   await page.goto('/')
   await beginCapture(page)
   const draw=async(index:number)=>page.evaluate(async index=>{
@@ -1511,7 +1513,7 @@ test('an unreadable Union timer preserves a freshly verified icon and recovers b
 test('recorded sub-minute Union starts tracking and sends one custom forty-second TTS warning',async({page})=>{
   test.setTimeout(35000)
   await mockCapture(page);await mockSpeech(page)
-  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false})),{id:'union-seconds-live',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:40}]}})
+  await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff').map(m=>({...m,enabled:false})),{id:'union-seconds-live',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:40}]}})
   await page.goto('/')
   await beginCapture(page)
   await page.evaluate(async()=>{
@@ -1545,7 +1547,7 @@ for(const captureScale of[1,2]){
   test(`actual ten-second Union warning survives reading interruptions at capture scale ${captureScale}`,async({page})=>{
     test.setTimeout(45000)
     await mockCapture(page);await mockSpeech(page)
-    await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false})),{id:'union-ten-live',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}]}})
+    await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff').map(m=>({...m,enabled:false})),{id:'union-ten-live',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}]}})
     await page.goto('/')
     await beginCapture(page)
     await page.evaluate(async scale=>{
@@ -1574,7 +1576,7 @@ for(const captureScale of[1,2]){
   test(`actual ten-second potion warning survives small icon capture at capture scale ${captureScale}`,async({page})=>{
     test.setTimeout(45000)
     await mockCapture(page);await mockSpeech(page)
-    await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false})),{id:'potion-ten-live',name:'비약',kind:'buff',buffTarget:'potion',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10},{id:'absent-union-live',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}]}})
+    await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:[...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff').map(m=>({...m,enabled:false})),{id:'potion-ten-live',name:'비약',kind:'buff',buffTarget:'potion',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10},{id:'absent-union-live',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}]}})
     await page.goto('/')
     await beginCapture(page)
     await page.evaluate(async scale=>{
@@ -1607,7 +1609,7 @@ for(const warnBeforeSec of [10,0]){
     await mockCapture(page)
     await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{
       key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,soundEnabled:false,monitors:[
-        ...DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:false})),
+        ...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff').map(m=>({...m,enabled:false})),
         {id:'union-disappearance',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,
           roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec},
       ]},

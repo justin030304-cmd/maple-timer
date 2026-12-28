@@ -6,7 +6,7 @@ import RegionThumbnail from './components/RegionThumbnail';
 import RegionSelector from './components/RegionSelector';
 import { locateExperienceRegion } from './lib/experienceVisual';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, ArrowDownLeft, ArrowRight, AudioLines, Bell, Check, ChevronDown, ChevronRight, CircleHelp, Crosshair, Focus, LayoutDashboard, Leaf, Maximize, Monitor as MonitorIcon, MonitorUp, Plus, Settings2, ShieldCheck, Sparkles, Square, Trash2, Volume2, VolumeX, WandSparkles, X, Zap } from 'lucide-react';
+import { Activity, ArrowDownLeft, ArrowRight, AudioLines, Bell, Check, ChevronDown, ChevronRight, CircleHelp, Crosshair, Focus, LayoutDashboard, Leaf, Maximize, Monitor as MonitorIcon, MonitorUp, Plus, Settings2, ShieldCheck, Sparkles, Square, Volume2, VolumeX, WandSparkles, X, Zap } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import ScreenPreview from './components/ScreenPreview';
 import { loadSettings, saveSettings } from './lib/settings';
@@ -20,9 +20,9 @@ import type { ModuleKind, Monitor, ROI } from './types';
 
 type LogEntry = { id: number; time: number; message: string; tone: 'info' | 'success' | 'warning' };
 const moduleMeta: Record<ModuleKind, { title: string; sub: string; icon: LucideIcon; className: string }> = {
-  countdown: { title: '부스터 알림', sub: '상단 중앙 타이머를 자동으로 찾아요', icon: Bell, className: 'blue' },
+  countdown: { title: '부스터 알림', sub: '남은시간 박스를 자동으로 찾아요', icon: Bell, className: 'blue' },
   rune: { title: '룬 알림', sub: '미니맵의 마름모 아이콘을 찾아요', icon: Sparkles, className: 'purple' },
-  buff: { title: '버프 알림', sub: '나의 버프를 한눈에', icon: WandSparkles, className: 'amber' },
+  buff: { title: '버프 알림', sub: '비약과 유니온의 부를 자동으로 찾아요', icon: WandSparkles, className: 'amber' },
   exp: { title: '사냥 멈춤 알림', sub: '숫자가 멈추면 알려드려요', icon: Activity, className: 'mint' },
   booster: { title: '부스터 알림', sub: '부스터의 남은 시간', icon: Zap, className: 'blue' },
 };
@@ -44,7 +44,7 @@ export default function App() {
   const [modal, setModal] = useState<'settings' | 'guide' | null>(null);
   const [storageOK, setStorageOK] = useState(true);
   const [toast, setToast] = useState('');
-  const [logs, setLogs] = useState<LogEntry[]>([{ id: 0, time: Date.now(), message: '화면 공유를 시작하고 모듈별 인식 영역을 지정해 주세요.', tone: 'info' }]);
+  const [logs, setLogs] = useState<LogEntry[]>([{ id: 0, time: Date.now(), message: '화면을 공유하면 켜 둔 부스터와 버프 알림이 자동으로 시작됩니다.', tone: 'info' }]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const notified = useRef<Record<string, string>>({});
@@ -110,7 +110,7 @@ export default function App() {
       setNow(Date.now());
       setEditingId(null);
       notified.current = {};
-      log('화면 공유가 연결되었습니다. 인식 영역을 지정해 주세요.', 'success');
+      log('화면 공유가 연결되었습니다. 켜 둔 부스터와 버프를 자동으로 찾습니다.', 'success');
     } catch (error) {
       if (!mounted.current) return;
       setSharingState('error');
@@ -170,14 +170,6 @@ export default function App() {
     log(message, 'warning'); notify(message); void speakAlert(message, monitor, monitor.warnBeforeSec > 0 ? expiresAt : undefined);
   }, [log, notify, speakAlert]);
   const countdown = useCountdownDetection({stream, videoRef, monitor: settings.monitors.find(m => m.kind === 'countdown'), onAlert: onCountdownAlert});
-  const registerTargetBuffs = () => {
-    if (settings.monitors.length >= 50) { notify('모듈은 최대 50개까지 등록할 수 있습니다.'); return; }
-    setSettings(current => {
-      const additions = (['potion', 'union-wealth'] as const).filter(target => !current.monitors.some(m => m.buffTarget === target)).map(target => ({id:`buff-${crypto.randomUUID()}`,name:BUFF_NAMES[target],kind:'buff' as const,buffTarget:target,enabled:true,roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10}));
-      return {...current,monitors:[...current.monitors,...additions].slice(0,50)};
-    });
-  };
-
   const [experienceRegionError, setExperienceRegionError] = useState('');
   const findExperienceRegion = useCallback(() => {
     const video = videoRef.current;
@@ -226,7 +218,8 @@ export default function App() {
     }
   });
 
-  const editingMonitor = settings.monitors.find((monitor) => monitor.id === editingId);
+  const editableMonitors = settings.monitors.filter(m => m.kind === 'rune' || m.kind === 'exp');
+  const editingMonitor = editableMonitors.find((monitor) => monitor.id === editingId);
   const activeCount = settings.monitors.filter((monitor) => monitor.enabled).length;
 
   const renderMonitor = (monitor: Monitor) => {
@@ -235,6 +228,8 @@ export default function App() {
     const meta = moduleMeta[monitor.kind];
     const audio = readMonitorAudio(monitor.audio, monitor.kind);
     const isRune = monitor.kind === 'rune';
+    const automatic = monitor.kind === 'countdown' || !!monitor.buffTarget;
+    const thumbnail = monitor.buffTarget ? buffObservations[monitor.id]?.roi : isRune ? monitor.roi : null;
     const activeTimer = ['running', 'warning', 'expired'].includes(runtime.status);
     const detected = runtime.status === 'detected';
     const watching = runtime.status === 'watching';
@@ -242,7 +237,8 @@ export default function App() {
       : detected ? '룬 후보 감지' : watching ? monitor.buffTarget ? '아이콘 감지됨' : '아이콘 감시 중'
       : runtime.status === 'running' ? monitor.buffTarget || monitor.kind === 'countdown' ? '종료 추적 중' : '숫자 감시 중'
       : runtime.status === 'warning' ? '종료 임박' : runtime.status === 'expired' ? '알림 발생'
-      : runtime.status === 'no-sample' ? '샘플 필요' : runtime.status === 'error' ? monitor.kind === 'exp' ? '인식 실패' : '분석 실패' : '대기 중';
+      : runtime.status === 'no-sample' ? '샘플 필요' : runtime.status === 'error' ? monitor.kind === 'exp' ? '인식 실패' : '분석 실패'
+      : automatic && stream ? '자동 탐색 중' : '대기 중';
     const digits = !monitor.enabled ? 'OFF'
       : isRune ? detected ? '발견' : watching ? '감시 중' : runtime.status === 'error' ? '확인 필요' : '대기'
       : monitor.buffTarget && watching && buffObservations[monitor.id]?.time ? buffObservations[monitor.id].time!.display
@@ -261,10 +257,12 @@ export default function App() {
         <span className={`tiny-status ${runtime.status === 'running' || detected || watching ? meta.className : ''}`}><i />{statusLabel}</span>
       </div>
       <div className="row-rule"><span>{monitor.kind === 'exp' ? '알림 기준' : isRune ? '감지 방식' : '알림 시점'}</span><strong>{monitor.kind === 'exp' ? `${settings.expIdleSec}초 무변동` : isRune ? '마름모 아이콘' : `${monitor.warnBeforeSec}초 전`}</strong></div><div className="timer-track"><span className={meta.className} style={{ width: `${percentage}%` }} /></div>
-      <div className={`monitor-bottom ${stream && monitor.roi && monitor.kind !== 'exp' ? 'with-thumbnail' : ''}`}>
-        <button className={`roi-link ${monitor.roi ? 'configured' : ''}`} onClick={() => { if (stream) setRegionMonitorId(monitor.id); else { setEditingId(monitor.id); notify('화면 공유를 시작한 뒤 영역을 선택해 주세요.'); } }}><Crosshair size={14} />{editingId === monitor.id ? '영역 지정 중' : monitor.roi ? '인식 영역 수정' : monitor.kind === 'rune' ? '미니맵 영역 선택' : monitor.kind === 'exp' ? '경험치 바 영역 선택' : monitor.kind === 'countdown' ? '자동 탐색 · 영역 직접 지정' : '인식 영역 지정'}</button>
-        <span>{isRune ? '색상·모양 · 실험' : monitor.kind === 'exp' ? settings.expDetectionMode === 'visual' ? '숫자 모양 · 실험' : '숫자 OCR · 실험' : monitor.kind === 'countdown' ? '남은시간 박스 · 초 단위 · 실험' : monitor.buffTarget ? '아이콘 분류 · 초 숫자 추적' : '자동 인식 준비 중'}</span>
-        {stream && monitor.roi && monitor.kind !== 'exp' && <RegionThumbnail videoRef={videoRef} roi={monitor.roi} label={`${monitor.name} 감시 영역 미리보기`} />}
+      <div className={`monitor-bottom ${stream && thumbnail ? 'with-thumbnail' : ''}`}>
+        {automatic
+          ? <strong className="auto-mode"><Focus size={15} />자동 인식</strong>
+          : <button className={`roi-link ${monitor.roi ? 'configured' : ''}`} onClick={() => { if (stream) setRegionMonitorId(monitor.id); else { setEditingId(monitor.id); notify('화면 공유를 시작한 뒤 영역을 선택해 주세요.'); } }}><Crosshair size={14} />{editingId === monitor.id ? '영역 지정 중' : monitor.roi ? '인식 영역 수정' : isRune ? '미니맵 영역 선택' : '경험치 바 영역 선택'}</button>}
+        <span>{isRune ? '색상·모양 · 실험' : monitor.kind === 'exp' ? settings.expDetectionMode === 'visual' ? '숫자 모양 · 실험' : '숫자 OCR · 실험' : monitor.buffTarget ? BUFF_NAMES[monitor.buffTarget] + ' 아이콘 · 남은 시간' : '남은시간 박스 · 초 단위'}</span>
+        {stream && thumbnail && <RegionThumbnail videoRef={videoRef} roi={thumbnail} label={`${monitor.name} 감시 영역 미리보기`} />}
       </div>
       {stream && monitor.roi && monitor.kind === 'exp' && monitor.enabled && <div className="monitor-crop wide-crop"><RegionThumbnail videoRef={videoRef} roi={monitor.roi} label={`${monitor.name} 감시 영역 미리보기`} /></div>}
       {monitor.kind === 'exp' && <div className="experience-reading">
@@ -279,8 +277,8 @@ export default function App() {
         setSettings((current) => ({ ...current, soundEnabled: true }));
         void preview();
       }}><Volume2 size={15} />{isRune ? '룬 알림 소리 켜기' : '부스터 알림 소리 켜기'}</button>}
-      {monitor.kind === 'countdown' && <div className="experience-reading"><p>{countdown?.detail ?? '화면 공유 시 상단 중앙에서 남은시간 박스를 자동으로 찾습니다.'}</p>{countdown?.seconds != null && <strong>최근 읽은 시간: {countdown.seconds.toFixed(2)}초</strong>}{stream && countdown?.roi && <RegionThumbnail videoRef={videoRef} roi={countdown.roi} label="자동으로 찾은 남은시간 박스" />}<p>남은 시간이 연속 두 번 줄어들면 알림을 예약합니다. 이후 숫자가 잠시 가려져도 자체 타이머로 한 번 알립니다. 화면이 멈추면 다시 확인할 때까지 알림을 보류합니다.</p></div>}
-      {monitor.buffTarget && <div className="experience-reading"><span>{buffObservations[monitor.id]?.detail ?? '화면 오른쪽 위 버프 목록 감시'}</span>{buffObservations[monitor.id]?.number != null && <strong>최근 시간: {buffObservations[monitor.id].time?.display ?? `${buffObservations[monitor.id].number}초`}</strong>}{buffObservations[monitor.id]?.error && <p className="experience-error">{buffObservations[monitor.id].error}</p>}</div>}
+      {monitor.kind === 'countdown' && monitor.enabled && <div className="experience-reading"><p>{countdown?.detail ?? '화면 공유 시 상단 중앙부터 남은시간 박스를 찾습니다.'}</p>{countdown?.seconds != null && <strong>최근 읽은 시간: {countdown.seconds.toFixed(2)}초</strong>}{stream && countdown?.roi && <RegionThumbnail videoRef={videoRef} roi={countdown.roi} label="자동으로 찾은 남은시간 박스" />}<p>남은 시간이 연속 두 번 줄어들면 알림을 예약합니다. 이후 숫자가 잠시 가려져도 자체 타이머로 한 번 알립니다. 화면이 멈추면 다시 확인할 때까지 알림을 보류합니다.</p></div>}
+      {monitor.buffTarget && monitor.enabled && <div className="experience-reading"><span>{buffObservations[monitor.id]?.detail ?? '화면 공유 시 오른쪽 위부터 버프 아이콘을 찾습니다.'}</span>{buffObservations[monitor.id]?.number != null && <strong>최근 시간: {buffObservations[monitor.id].time?.display ?? `${buffObservations[monitor.id].number}초`}</strong>}{buffObservations[monitor.id]?.error && <p className="experience-error">{buffObservations[monitor.id].error}</p>}</div>}
       {expanded && <div className="monitor-settings">
         <div className="monitor-audio-settings">
           <div className="monitor-audio-heading"><Volume2 size={17} /><strong>이 알림의 소리</strong><button className="button small" disabled={testing || audio.sound === 'silent'} onClick={() => void preview(monitor)}>{testing ? '재생 대기 중…' : '소리 미리 듣기'}</button></div>
@@ -288,7 +286,7 @@ export default function App() {
           {audio.sound === 'speech' && <div className="field-pair"><label>읽어 줄 문구<input aria-label={`${monitor.name} 읽어 줄 문구`} maxLength={200} value={audio.speechText} placeholder="비워 두면 감지 내용을 읽습니다" onChange={event => updateMonitor(monitor.id, { audio: { ...audio, speechText: event.target.value } })} /></label><label>알림 음성<select aria-label={`${monitor.name} 알림 음성`} value={audio.voiceURI} onChange={event => updateMonitor(monitor.id, { audio: { ...audio, voiceURI: event.target.value } })}><option value="">한국어 여성 음성 우선 · 자동</option>{audio.voiceURI && !voices.some(voice => voice.voiceURI === audio.voiceURI) && <option value={audio.voiceURI}>저장된 음성 · 이 기기에서 사용 불가</option>}{voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}</select></label></div>}
           <p>개별 음량에 공통 음량을 곱해 재생합니다. 전체 음소거는 모든 알림에 적용됩니다.</p>
         </div>
-        {monitor.kind === 'buff' && <><label>인식할 버프<select aria-label={`${monitor.name} 인식할 버프`} value={monitor.buffTarget ?? ''} onChange={event => { const target=event.target.value as 'potion'|'union-wealth'; updateMonitor(monitor.id,{buffTarget:target||undefined,...(target ? {roi:monitor.roi??{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec:10} : {})}); }}><option value="potion">비약 · 샘플 기반</option><option value="union-wealth">유니온의 부 · 샘플 기반</option></select></label>{monitor.buffTarget && <p>오른쪽 위 버프 목록에서 아이콘을 찾습니다. 노란 분·초 표시는 남은 시간으로 표시하며, 59초보다 많이 남았을 때도 아이콘 감지를 확인할 수 있습니다. 남은 시간이 59초 이하이고 실제로 두 번 감소한 것을 확인해야 추적합니다. 종료 예상 시각이 3초 이내인 버프는 한 번으로 묶어 알립니다.</p>}</>}
+        {monitor.buffTarget && <p>아이콘이 이동하면 자동으로 다시 찾습니다. 남은 시간이 59초 이하이고 두 번 감소하면 종료 시점을 추적합니다. 알림 시점이 같고 종료 예정 시각이 3초 이내인 버프는 한 번에 알립니다.</p>}
         {monitor.kind === 'buff' && <label>버프 이름<input aria-label="버프 이름" maxLength={40} value={monitor.name} onChange={(event) => updateMonitor(monitor.id, { name: event.target.value })} /></label>}
         {isRune ? <div className="rune-settings">
           <p>미니맵 부분을 인식 영역으로 지정해 주세요. 설명용 빨간 테두리가 아니라 안쪽의 보라·하늘색 또는 흰 테두리의 보라색 마름모를 찾습니다.</p>
@@ -332,14 +330,9 @@ export default function App() {
           <p>영상은 브라우저 안에서만 분석합니다. {settings.expDetectionMode === 'visual' ? '작은 숫자 모양의 변화로 무변화 시간을 추정합니다. 미리보기에 경험치 숫자만 보이는지 확인해 주세요.' : '인식 모델과 글꼴·해상도에 따라 오인식할 수 있으므로 현재 경험치 표시가 게임 숫자와 맞는지 확인해 주세요.'}</p>
         </div>}
 
-        <div className="monitor-actions">
-          {monitor.kind === 'countdown' && monitor.roi && <button className="text-button" onClick={() => updateMonitor(monitor.id, { roi: null })}>자동 탐색으로 돌아가기</button>}
-          {monitor.roi && monitor.kind !== 'countdown' && <button className="text-button" onClick={() => updateMonitor(monitor.id, { roi: null })}>영역 초기화</button>}
-          {monitor.kind === 'buff' && <button className="icon-button danger" aria-label={`${monitor.name} 삭제`} onClick={() => {
-            setSettings((current) => ({ ...current, monitors: current.monitors.filter((item) => item.id !== monitor.id) }));
-            if (editingId === monitor.id) setEditingId(null);
-          }}><Trash2 size={16} /></button>}
-        </div>
+        {!automatic && monitor.roi && <div className="monitor-actions">
+          <button className="text-button" onClick={() => updateMonitor(monitor.id, { roi: null })}>영역 초기화</button>
+        </div>}
       </div>}
     </div>;
   };
@@ -368,22 +361,22 @@ export default function App() {
           <div className="main-column">
             <section className="panel preview-panel">
               <div className="panel-heading"><div><MonitorIcon size={18} /><h2>화면 미리보기</h2><span className={`badge ${stream ? 'live' : ''}`}>{stream ? 'LIVE' : 'OFFLINE'}</span></div><span className="small-muted">{stream ? '공유 중인 화면' : '연결된 화면 없음'}</span></div>
-              <ScreenPreview runeCandidate={runeCandidate} stream={stream} monitors={settings.monitors} editingId={editingId} onSelectMonitor={setEditingId} onRoiChange={setRoi} onVideoReady={(video) => { videoRef.current = video; }} />
+              <ScreenPreview runeCandidate={runeCandidate} stream={stream} monitors={editableMonitors} editingId={editingId} onSelectMonitor={setEditingId} onRoiChange={setRoi} onVideoReady={(video) => { videoRef.current = video; }} />
               <div className="preview-controls"><div className="preview-state"><span className={`status-dot ${stream ? 'green' : ''}`} /><strong>{stream ? '화면 공유 중' : sharingState === 'ended' ? '공유 종료됨' : '화면 연결 대기'}</strong><span>영상은 서버에 저장되지 않습니다</span></div><div className="preview-buttons">
 
-                <button className={`icon-button ${editingId ? 'highlight' : ''}`} aria-label="인식 영역 편집" onClick={() => setEditingId(editingId ? null : settings.monitors.find((monitor) => monitor.enabled)?.id ?? settings.monitors[0]?.id ?? null)}><Maximize size={18} /></button>
+                <button className={`icon-button ${editingId ? 'highlight' : ''}`} aria-label="인식 영역 편집" onClick={() => setEditingId(editingId ? null : editableMonitors.find((monitor) => monitor.enabled)?.id ?? editableMonitors[0]?.id ?? null)}><Maximize size={18} /></button>
               </div></div>
             </section>
             <section className="panel roi-panel">
-              <div className="roi-intro"><span className="outlined-icon"><Focus size={23} /></span><div><h2>어디를 살펴볼까요?</h2><p>모듈을 선택하고 화면을 드래그해 인식 영역을 지정하세요.</p></div><span className="step-number">01 — 04</span></div>
-              <div className="roi-chips">{settings.monitors.map((monitor) => <button key={monitor.id} className={`roi-chip ${editingId === monitor.id ? 'selected' : ''}`} onClick={() => setEditingId(editingId === monitor.id ? null : monitor.id)}><span className={`chip-dot ${moduleMeta[monitor.kind].className}`} />{monitor.name}{monitor.roi ? <Check size={14} /> : <Plus size={14} />}</button>)}</div>
+              <div className="roi-intro"><span className="outlined-icon"><Focus size={23} /></span><div><h2>룬·경험치 인식 영역</h2><p>룬과 경험치 영역만 여기서 조정할 수 있어요. 부스터와 버프는 자동으로 찾아요.</p></div></div>
+              <div className="roi-chips">{editableMonitors.map((monitor) => <button key={monitor.id} className={`roi-chip ${editingId === monitor.id ? 'selected' : ''}`} onClick={() => setEditingId(editingId === monitor.id ? null : monitor.id)}><span className={`chip-dot ${moduleMeta[monitor.kind].className}`} />{monitor.name}{monitor.roi ? <Check size={14} /> : <Plus size={14} />}</button>)}</div>
               {editingMonitor && <div className="roi-editor">
                 <div className="roi-edit-title"><Crosshair size={16} /><strong>{editingMonitor.name}</strong><span>드래그로 그리기 · 영역 안에서 이동</span><button className="icon-button" aria-label="영역 편집 완료" onClick={() => setEditingId(null)}><Check size={18} /></button></div>
                 <div className="roi-coordinates">{(['x', 'y', 'width', 'height'] as const).map((key) => <label key={key}>{{ x: 'X', y: 'Y', width: '너비', height: '높이' }[key]}<div><input aria-label={`ROI ${key} (%)`} type="number" min={key === 'width' || key === 'height' ? 1 : 0} max={100} step={.1} value={Number(((editingMonitor.roi?.[key] ?? (key === 'width' || key === 'height' ? .2 : .1)) * 100).toFixed(1))} onChange={(event) => setRoi(editingMonitor.id, { ...(editingMonitor.roi ?? { x: .1, y: .1, width: .2, height: .2 }), [key]: Number(event.target.value) / 100 })} /><span>%</span></div></label>)}</div>
                 <p>공유 화면의 비율로 저장됩니다. 창 크기나 해상도가 바뀌면 영역을 다시 확인해 주세요.</p>
               </div>}
             </section>
-            <div className="recognition-notice"><ShieldCheck size={23} /><div><strong>화면 인식 기능 안내</strong><p>룬은 지정한 미니맵에서 보라·하늘색 또는 흰 테두리의 보라색 마름모를 찾는 실험 감지입니다. 비약·유니온의 부는 샘플 기반 실험 감지이며, 부스터는 상단 중앙 남은시간 박스를 감지합니다. 경험치는 숫자 모양 변화 감시와 OCR 중 선택할 수 있습니다. 실제 판독값을 확인해 주세요.</p></div></div>
+            <div className="recognition-notice"><ShieldCheck size={23} /><div><strong>화면 인식 기능 안내</strong><p>룬은 지정한 미니맵에서 보라·하늘색 또는 흰 테두리의 보라색 마름모를 찾는 실험 감지입니다. 비약·유니온의 부 아이콘과 부스터의 남은시간 박스가 보이면 자동으로 인식합니다. 경험치는 숫자 모양 변화 감시와 OCR 중 선택할 수 있습니다. 실제 판독값을 확인해 주세요.</p></div></div>
             <section className="panel activity-panel">
               <div className="panel-heading"><div><AudioLines size={18} /><h2>활동 기록</h2><span className="count-badge">{logs.length}</span></div><button className="text-button" onClick={() => setLogs([])} disabled={!logs.length}>기록 지우기</button></div>
               <div className="activity-list" aria-live="polite">{logs.length ? logs.slice(0, 4).map((entry) => <div className="activity-row" key={entry.id}><span className={`log-dot ${entry.tone}`} /><time>{new Date(entry.time).toLocaleTimeString('ko-KR', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time><p>{entry.message}</p></div>) : <p className="empty-log">아직 기록이 없습니다. 감지 이벤트가 이곳에 표시됩니다.</p>}</div>
@@ -392,13 +385,13 @@ export default function App() {
           <aside className="modules-column"><div className="modules-heading"><h2>나의 알림 <span>{activeCount}</span></h2><span>각각 독립적으로 작동해요</span></div>{(['rune', 'exp', 'buff', 'countdown'] as const).map((kind) => {
             const meta = moduleMeta[kind];
             const Icon = meta.icon;
-            return <section className={`panel module-panel ${meta.className}`} key={kind}><div className="module-heading"><span className={`module-icon ${meta.className}`}><Icon size={20} /></span><div><h3>{meta.title}</h3><p>{meta.sub}</p></div>{kind === 'buff' && !(['potion','union-wealth'] as const).every(target=>settings.monitors.some(m=>m.buffTarget===target)) && <button className="button small" onClick={registerTargetBuffs}>비약·유니온의 부 등록</button>}</div>{settings.monitors.filter((monitor) => monitor.kind === kind).map(renderMonitor)}</section>;
+            return <section className={`panel module-panel ${meta.className}`} key={kind}><div className="module-heading"><span className={`module-icon ${meta.className}`}><Icon size={20} /></span><div><h3>{meta.title}</h3><p>{meta.sub}</p></div></div>{settings.monitors.filter((monitor) => monitor.kind === kind).map(renderMonitor)}</section>;
           })}</aside>
         </div>
         <footer><span><ShieldCheck size={16} />게임 메모리 접근 없이, 화면만 살펴봅니다.</span><span>나만의 페이스, 나만의 메이플.<Leaf size={15} /></span></footer>
       </main>
     </div>
-    {stream && regionMonitorId && settings.monitors.find(item => item.id === regionMonitorId) && <RegionSelector stream={stream} monitor={settings.monitors.find(item => item.id === regionMonitorId)!} onClose={() => setRegionMonitorId(null)} onApply={roi => { setRoi(regionMonitorId, roi); setRegionMonitorId(null); log('인식 영역을 저장했습니다.', 'success'); }} />}
+    {stream && regionMonitorId && editableMonitors.find(item => item.id === regionMonitorId) && <RegionSelector stream={stream} monitor={editableMonitors.find(item => item.id === regionMonitorId)!} onClose={() => setRegionMonitorId(null)} onApply={roi => { setRoi(regionMonitorId, roi); setRegionMonitorId(null); log('인식 영역을 저장했습니다.', 'success'); }} />}
     {toast && <div className="toast" role="status"><Bell size={18} /><span>{toast}</span><button className="icon-button" aria-label="알림 닫기" onClick={() => setToast('')}><X size={17} /></button></div>}
     {modal && <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setModal(null); }}><Modal title={modal === 'settings' ? '나에게 맞는 알림' : 'Maple Watch 시작하기'} onClose={() => setModal(null)}>
       {modal === 'settings' ? <>
@@ -423,10 +416,10 @@ export default function App() {
       </> : <>
         <p className="modal-description">Chrome에서 게임 화면을 연결해 시작하세요.</p>
         <ol className="guide-steps">
-          <li><span>01</span><div><strong>화면 공유하기</strong><p>‘화면 공유 시작’을 눌러 게임 창이나 화면을 선택하세요. HTTPS 또는 localhost가 필요하며, 게임 창을 최소화하면 프레임이 멈출 수 있어요.</p></div></li>
-          <li><span>02</span><div><strong>모듈별 인식 영역 지정하기</strong><p>룬 영역은 미니맵 부분에 좁게 맞춰 주세요. 화면 전체를 지정하면 작은 아이콘을 놓칠 수 있습니다. 영역 안을 드래그해 이동하거나 수치로 정밀하게 수정할 수 있습니다.</p></div></li>
+          <li><span>01</span><div><strong>화면 공유하기</strong><p>‘화면 공유 시작’을 눌러 게임 창이나 화면을 선택하세요. 부스터·비약·유니온의 부는 자동으로 찾고, 위치를 놓치면 다시 탐색합니다. HTTPS 또는 localhost가 필요하며, 게임 창을 최소화하면 프레임이 멈출 수 있어요.</p></div></li>
+          <li><span>02</span><div><strong>룬을 쓸 때 미니맵 지정하기</strong><p>룬 영역은 미니맵 부분에 좁게 맞춰 주세요. 화면 전체를 지정하면 작은 아이콘을 놓칠 수 있습니다. 영역 안을 드래그해 이동하거나 수치로 정밀하게 수정할 수 있습니다.</p></div></li>
           <li><span>03</span><div><strong>경험치 숫자 영역 지정하기</strong><p>하단 연두색 바의 흰 경험치 숫자를 포함해 주세요. 작은 글자는 숫자 모양 감시를 사용하고, OCR 모드에서는 판독값을 확인하세요. 변화 없음 경고 시간을 설정하세요. 읽기 실패 중에는 알림을 울리지 않습니다.</p></div></li>
-          <li><span>04</span><div><strong>알림 목소리 선택하기</strong><p>화면 공유 시작 시 알림 소리도 함께 준비됩니다. 알림 설정에서 한국어 여성 음성을 선택하고 원하면 테스트로 확인하세요. 룬은 미니맵 마름모 아이콘을 실험적으로 감지하며, 비약·유니온의 부는 버프 영역에서 샘플 기반으로 감지하고, 부스터는 상단 중앙 남은시간 박스를 감지합니다.</p></div></li>
+          <li><span>04</span><div><strong>알림 목소리 선택하기</strong><p>화면 공유 시작 시 알림 소리도 함께 준비됩니다. 알림 설정에서 한국어 여성 음성을 선택하고 원하면 테스트로 확인하세요. 알림별로 이름을 눌러 미리 알릴 시간과 소리를 조정할 수 있습니다.</p></div></li>
         </ol>
         <div className="setting-note"><ShieldCheck size={23} /><p>영상은 브라우저 메모리에서만 처리합니다. 게임 메모리 접근, 자동 키 입력, 게임 조작 기능은 없습니다.</p></div>
       </>}
