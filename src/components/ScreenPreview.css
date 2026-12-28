@@ -44,7 +44,8 @@
   background: #ffffffed;
   box-shadow: 0 2px 8px #142a1530;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   pointer-events: auto;
@@ -60,7 +61,7 @@
 .roi-corner.top-right { top: -4px; right: -4px; }
 .roi-corner.bottom-left { bottom: -4px; left: -4px; }
 .roi-corner.bottom-right { bottom: -4px; right: -4px; }
-.roi-size { position: absolute; right: 4px; bottom: 4px; padding: 3px 5px; border-radius: 3px; color: #354e2d; background: #ffffffeb; font-size: 11px; font-variant-numeric: tabular-nums; }
+.roi-size { position: absolute; right: 4px; bottom: 4px; padding: 3px 5px; border-radius: 3px; color: #354e2d; background: #ffffffeb; font-size: 12px; font-variant-numeric: tabular-nums; }
 .roi-instruction {
   position: absolute;
   z-index: 5;
@@ -73,7 +74,7 @@
   padding: 8px 9px 8px 12px;
   border: 1px solid #adc79a;
   border-radius: 7px;
-  color: #718b61;
+  color: var(--muted);
   background: #fffffff5;
   box-shadow: 0 4px 20px #27491f26;
   transform: translateX(-50%);
@@ -81,9 +82,9 @@
   white-space: nowrap;
   cursor: default;
 }
-.roi-instruction strong { color: #4c7138; font-size: 12px; font-weight: 600; }
+.roi-instruction strong { color: var(--accent-ink); font-size: 13px; font-weight: 700; }
 .roi-crosshair { color: #607a4d; font-size: 22px; line-height: 1; }
-.roi-instruction button { padding: 6px 10px; border: 0; border-radius: 5px; background: #6f9b55; color: #fff; font: inherit; font-weight: 500; cursor: pointer; }
+.roi-instruction button { padding: 6px 10px; border: 0; border-radius: 5px; background: #356d4c; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
 
 .preview-empty {
   position: absolute;
@@ -93,45 +94,45 @@
   align-items: center;
   justify-content: center;
   padding: 25px;
-  color: #587443;
+  color: var(--ink);
   background: radial-gradient(ellipse at center, #fbfdf8, #f2f7ec 85%);
   text-align: center;
 }
 .preview-empty-icon { display: grid; place-items: center; width: 72px; height: 72px; margin-bottom: 20px; border: 1px solid #d8e6cc; border-radius: 19px; background: #edf5e5; color: #6b8358; }
-.preview-empty strong { font-size: 20px; font-weight: 600; letter-spacing: -.4px; }
-.preview-empty p { color: #6c7c5c; font-size: 14px; margin: 12px 0 20px; line-height: 1.9; }
-.preview-empty > span { color: #7d8a6e; font-size: 12px; line-height: 1.8; }
+.preview-empty strong { font-size: 20px; font-weight: 700; letter-spacing: -.4px; }
+.preview-empty p { color: var(--muted); font-size: 14px; margin: 12px 0 20px; line-height: 1.9; }
+.preview-empty > span { color: var(--muted); font-size: 13px; line-height: 1.8; }
 
-@media (max-width: 1250px) and (min-width: 1081px) {
+@media (max-width: 1250px) and (min-width: 761px) {
   .preview-empty { padding: 18px; }
   .preview-empty-icon { width: 53px; height: 53px; margin-bottom: 13px; }
   .preview-empty strong { font-size: 17px; }
   .preview-empty p { font-size: 12px; margin: 10px 0 12px; }
-  .preview-empty > span { font-size: 11px; }
+  .preview-empty > span { font-size: 12px; }
   .roi-instruction > span:not(.roi-crosshair) { display: none; }
 }
 
 @media (max-width: 650px) {
-  .roi-label { height: 25px; padding: 0 6px; font-size: 11px; gap: 4px; }
+  .roi-label { height: 25px; padding: 0 6px; font-size: 12px; gap: 4px; }
   .roi-label-edit { display: none; }
-  .roi-instruction { padding: 6px 7px; bottom: 8px; gap: 7px; font-size: 11px; }
+  .roi-instruction { padding: 6px 7px; bottom: 8px; gap: 7px; font-size: 12px; }
   .roi-instruction > span:not(.roi-crosshair) { display: none; }
-  .roi-instruction strong { font-size: 11px; }
+  .roi-instruction strong { font-size: 12px; }
   .preview-empty { padding: 18px 14px; }
   .preview-empty-icon { width: 43px; height: 43px; margin-bottom: 13px; border-radius: 12px; }
   .preview-empty-icon svg { width: 25px; height: 25px; }
   .preview-empty strong { font-size: 16px; }
   .preview-empty p { font-size: 12px; margin: 8px 0 10px; line-height: 1.8; }
-  .preview-empty > span { font-size: 11px; }
+  .preview-empty > span { font-size: 12px; }
 }
 
-@media (max-width: 410px) {
+@media (max-width: 410px), (min-width: 761px) and (max-width: 900px) {
   .preview-empty { padding: 12px; }
   .preview-empty-icon { width: 37px; height: 37px; margin-bottom: 9px; }
   .preview-empty strong { font-size: 15px; }
-  .preview-empty p { font-size: 11px; margin: 6px 0 6px; }
-  .preview-empty > span { font-size: 10px; }
+  .preview-empty p { font-size: 12px; margin: 6px 0 6px; }
+  .preview-empty > span { font-size: 11px; }
 }
 
 .rune-candidate { position: absolute; z-index: 4; border: 2px solid #d33f88; box-shadow: 0 0 0 1px #fff9; pointer-events: none; }
-.rune-candidate > span { position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%); white-space: nowrap; padding: 4px 7px; border-radius: 4px; background: #fff5fa; color: #96265d; border: 1px solid #e5afc9; font-size: 11px; }
+.rune-candidate > span { position: absolute; bottom: calc(100% + 5px); left: 50%; transform: translateX(-50%); white-space: nowrap; padding: 4px 7px; border-radius: 4px; background: #fff5fa; color: #96265d; border: 1px solid #e5afc9; font-size: 12px; }

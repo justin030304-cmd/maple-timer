@@ -514,6 +514,20 @@ test('light theme uses readable type without desktop or mobile horizontal overfl
   expect(channels.slice(0, 3).every(value => value >= 240)).toBe(true)
   expect(colors.bodySize).toBeGreaterThanOrEqual(15)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  const timer = card(page, '부스터').locator('.timer-digits')
+  const type = await timer.evaluate(element => {
+    const style = getComputedStyle(element)
+    return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight) }
+  })
+  expect(type.size).toBeGreaterThanOrEqual(24)
+  expect(type.weight).toBeGreaterThanOrEqual(700)
+  for (const width of [1080, 1024, 900, 761, 760, 360]) {
+    await page.setViewportSize({ width, height: 844 })
+    // Each card clips its own content, so checking only the document misses hidden columns.
+    const clipped = await page.locator('.main-shell, .module-panel, .monitor-item, .monitor-name > span')
+      .evaluateAll(items => items.filter(item => item.scrollWidth > item.clientWidth + 1).map(item => item.className))
+    expect(clipped, `Clipped content at ${width}px`).toEqual([])
+  }
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByRole('heading', { name: '사냥에만 집중하세요.' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
