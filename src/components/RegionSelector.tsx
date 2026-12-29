@@ -2,24 +2,28 @@ import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Check, Hand, Maximize, MousePointer2, Minus, Plus, X } from 'lucide-react'
 import type { Monitor, ROI } from '../types'
-import { normalizeROI } from '../lib/roi'
+import { normalizeROI, roiToPixels } from '../lib/roi'
+import { isManaBarSize, readManaEdge } from '../lib/mana'
+import { captureArea } from '../lib/searchFrame'
 import { locateExperienceRegion } from '../lib/experienceVisual'
 import './RegionSelector.css'
 
 const clamp = (n: number, min = 0, max = 1) => Math.max(min, Math.min(max, n))
 type Drag = { pointer: number; kind: 'draw' | 'pan' | 'move' | 'resize'; x: number; y: number; clientX: number; clientY: number; pan: { x: number; y: number }; original: ROI | null; anchor?: { x: number; y: number } }
 
-export default function RegionSelector({ stream, monitor, onApply, onClose }: {
-  stream: MediaStream; monitor: Monitor; onApply: (roi: ROI) => void; onClose: () => void;
+export default function RegionSelector({ stream, monitor, mana, onApply, onClose }: {
+  stream: MediaStream; monitor: Monitor; mana: boolean; onApply: (roi: ROI) => void; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDivElement>(null), viewport = useRef<HTMLDivElement>(null), image = useRef<HTMLDivElement>(null), video = useRef<HTMLVideoElement>(null), preview = useRef<HTMLCanvasElement>(null)
   const drag = useRef<Drag | null>(null)
   const [size, setSize] = useState({ width: 1280, height: 720 })
   const [bounds, setBounds] = useState({ width: 1000, height: 480 })
   const [zoom, setZoom] = useState(1), [pan, setPan] = useState({ x: 0, y: 0 })
-  const [mode, setMode] = useState<'draw' | 'pan' | 'bar'>(monitor.kind === 'exp' ? 'bar' : 'draw')
+  const experience = monitor.kind === 'exp' && !mana
+  const [mode, setMode] = useState<'draw' | 'pan' | 'bar'>(experience ? 'bar' : 'draw')
   const [draft, setDraft] = useState<ROI | null>(monitor.roi)
   const [error, setError] = useState('')
+  const [manaFound, setManaFound] = useState<boolean | null>(null)
   const [ready, setReady] = useState(false)
   const latest = useRef({ draft, onClose }); latest.current = { draft, onClose }
   const fit = Math.min(bounds.width / size.width, bounds.height / size.height)
@@ -57,6 +61,18 @@ export default function RegionSelector({ stream, monitor, onApply, onClose }: {
     const draw = () => {
       const canvas = preview.current, source = video.current
       if (!canvas || !source || !draft || source.readyState < 2) return
+      if (mana) {
+        const size = { width: source.videoWidth, height: source.videoHeight }
+        const area = roiToPixels(draft, size.width, size.height)
+        const context = canvas.getContext('2d', { willReadFrequently: true })
+        if (area && context && isManaBarSize(area.width, area.height)) {
+          try {
+            setManaFound(readManaEdge(captureArea(context, source, size, area)) !== null)
+          } catch { setManaFound(false) }
+          return
+        }
+        setManaFound(false)
+      }
       const ratio = Math.min(1, 900 / (draft.width * source.videoWidth), 180 / (draft.height * source.videoHeight))
       canvas.width = Math.max(1, Math.round(draft.width * source.videoWidth * ratio))
       canvas.height = Math.max(1, Math.round(draft.height * source.videoHeight * ratio))
@@ -64,7 +80,7 @@ export default function RegionSelector({ stream, monitor, onApply, onClose }: {
     }
     draw(); const timer = window.setInterval(draw, 500)
     return () => clearInterval(timer)
-  }, [draft, ready])
+  }, [draft, ready, mana])
   const point = (event: ReactPointerEvent) => {
     const rect = image.current!.getBoundingClientRect()
     return { x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height) }
@@ -130,13 +146,13 @@ export default function RegionSelector({ stream, monitor, onApply, onClose }: {
     }
   }
   const finish = (event: ReactPointerEvent<HTMLDivElement>) => { move(event); drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }
-  const title = monitor.kind === 'rune' ? '미니맵 영역 선택' : monitor.kind === 'exp' ? '경험치 바 영역 선택' : `${monitor.name} 영역 선택`
+  const title = mana ? 'MP 바 영역 선택' : monitor.kind === 'rune' ? '미니맵 영역 선택' : experience ? '경험치 바 영역 선택' : `${monitor.name} 영역 선택`
   const valid = draft ? normalizeROI(draft) : null
   return <div className="region-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose() }}>
     <div ref={dialog} className="region-dialog" role="dialog" aria-modal="true" aria-labelledby="region-title" tabIndex={-1}>
-      <header className="region-heading"><div><span>인식 영역 설정</span><h2 id="region-title">{title}</h2><p>{monitor.kind === 'exp' ? '경험치 바 윗선을 클릭하거나 숫자 한 줄을 직접 그려 주세요.' : monitor.kind === 'rune' ? '아이콘이 표시되는 미니맵 내부 지도를 드래그해 주세요.' : '감시할 화면 영역을 드래그해 주세요.'}</p></div><button className="icon-button" aria-label="영역 선택 창 닫기" onClick={onClose}><X /></button></header>
+      <header className="region-heading"><div><span>인식 영역 설정</span><h2 id="region-title">{title}</h2><p>{mana ? '파란 MP 바 한 줄을 빈 부분까지 양 끝에 맞춰 그려 주세요. 빨간 HP 바는 제외하세요.' : experience ? '경험치 바 윗선을 클릭하거나 숫자 한 줄을 직접 그려 주세요.' : monitor.kind === 'rune' ? '아이콘이 표시되는 미니맵 내부 지도를 드래그해 주세요.' : '감시할 화면 영역을 드래그해 주세요.'}</p></div><button className="icon-button" aria-label="영역 선택 창 닫기" onClick={onClose}><X /></button></header>
       <div className="region-tools">
-        <div className="region-tool-group"><button aria-pressed={mode === 'pan'} onClick={() => setMode('pan')}><Hand size={16} />이동</button><button aria-pressed={mode === 'draw'} onClick={() => setMode('draw')}><MousePointer2 size={16} />{monitor.kind === 'exp' ? '직접 그리기' : '영역 선택'}</button>{monitor.kind === 'exp' && <button aria-pressed={mode === 'bar'} onClick={() => setMode('bar')}>바 윗선 클릭</button>}</div>
+        <div className="region-tool-group"><button aria-pressed={mode === 'pan'} onClick={() => setMode('pan')}><Hand size={16} />이동</button><button aria-pressed={mode === 'draw'} onClick={() => setMode('draw')}><MousePointer2 size={16} />{experience ? '직접 그리기' : '영역 선택'}</button>{experience && <button aria-pressed={mode === 'bar'} onClick={() => setMode('bar')}>바 윗선 클릭</button>}</div>
         <div className="region-tool-group"><button aria-label="축소" disabled={zoom <= 1} onClick={() => changeZoom(zoom / 1.25)}><Minus size={17} /></button><output aria-label="확대 배율">{Math.round(zoom * 100)}%</output><button aria-label="확대" disabled={zoom >= 6} onClick={() => changeZoom(zoom * 1.25)}><Plus size={17} /></button><button onClick={reset}><Maximize size={16} />화면 맞춤</button></div>
       </div>
       <div className="region-help">드래그: 선택 · 이동 모드: 화면/상자 조정 · 휠: 확대·축소 · Esc: 선택 지우기</div>
@@ -146,7 +162,16 @@ export default function RegionSelector({ stream, monitor, onApply, onClose }: {
           {draft && <div className="region-selection" data-testid="region-selection" style={{ left: `${draft.x * 100}%`, top: `${draft.y * 100}%`, width: `${draft.width * 100}%`, height: `${draft.height * 100}%` }}><span>{Math.round(draft.width * size.width)} × {Math.round(draft.height * size.height)} px</span>{['tl','tr','bl','br'].map(corner => <i key={corner} data-corner={corner} className={`region-handle ${corner}`} />)}</div>}
         </div>
       </div>
-      <div className="region-summary"><div><strong>선택 영역 미리보기</strong><p>공유 해상도 {size.width} × {size.height} · {valid ? '적용을 누르면 감시 영역으로 저장됩니다.' : '화면에서 인식할 영역을 선택해 주세요.'}</p>{error && <p role="alert" className="region-error">{error}</p>}</div>{valid && <canvas ref={preview} aria-label="선택 영역 미리보기" />}</div>
+      <div className="region-summary">
+        <div>
+          <strong>선택 영역 미리보기</strong>
+          {mana && valid && manaFound !== null
+            ? <p role="status" className={manaFound ? '' : 'region-error'}>{manaFound ? '파란 MP 바가 보입니다. 양 끝을 확인하고 적용해 주세요.' : '파란 MP 바가 보이지 않아요. 바 한 줄만 선택해 주세요.'}</p>
+            : <p>공유 해상도 {size.width} × {size.height} · {valid ? '적용을 누르면 감시 영역으로 저장됩니다.' : '화면에서 인식할 영역을 선택해 주세요.'}</p>}
+          {error && <p role="alert" className="region-error">{error}</p>}
+        </div>
+        {valid && <canvas ref={preview} aria-label="선택 영역 미리보기" />}
+      </div>
       <div className="region-coordinates">{(['x', 'y', 'width', 'height'] as const).map(key => <label key={key}>{{x:'X',y:'Y',width:'너비',height:'높이'}[key]} (%)<input aria-label={`선택 ${key} (%)`} type="number" min={0} max={100} step={.1} value={Number(((draft?.[key] ?? 0) * 100).toFixed(2))} onChange={event => { const next = { ...(draft ?? {x:0,y:0,width:.2,height:.2}), [key]: clamp(Number(event.target.value) / 100) }; setDraft({ ...next, width: Math.min(next.width, 1 - next.x), height: Math.min(next.height, 1 - next.y) }) }} /></label>)}</div>
       <footer className="region-actions"><button className="text-button" disabled={!draft} onClick={() => setDraft(null)}>선택 지우기</button><span>영상은 브라우저에서만 처리합니다</span><button className="button" onClick={onClose}>취소</button><button className="button primary" disabled={!valid || !ready} onClick={() => { if (valid) onApply(valid) }}><Check size={17} />적용</button></footer>
     </div>

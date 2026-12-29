@@ -140,6 +140,20 @@ describe('persistent settings', () => {
     const loaded = loadSettings(storage)
     expect(loaded).toMatchObject({ voiceURI: 'Microsoft SunHi Korean', speechRate: 1.3, notificationSound: 'speech' })
   })
+  it('keeps the MP choice separate from EXP and defaults older settings to experience', () => {
+    const prior = { expDetectionMode: 'ocr', monitors: [expMonitor], expIdleSec: 35 }
+    const storage = memoryStorage(JSON.stringify({ version: 1, settings: prior }))
+    const settings = loadSettings(storage)
+    expect(settings).toMatchObject({ huntMode: 'exp', manaRoi: null, expDetectionMode: 'ocr' })
+    const manaRoi = { x: .5, y: .75, width: .125, height: .03125 }
+    saveSettings({ ...settings, huntMode: 'mana', manaRoi }, storage)
+    const reloaded = loadSettings(storage)
+    expect(reloaded).toMatchObject({ huntMode: 'mana', manaRoi, expIdleSec: 35, expDetectionMode: 'ocr' })
+    expect(reloaded.monitors.find(m => m.kind === 'exp')?.roi).toEqual(expMonitor.roi)
+    expect(loadSettings(memoryStorage(JSON.stringify({ version: 1, settings: {
+      huntMode: 'both', manaRoi: { ...manaRoi, width: 0 },
+    } })))).toMatchObject({ huntMode: 'exp', manaRoi: null })
+  })
   it('roundtrips customized rune detector thresholds', () => {
     const storage = memoryStorage()
     const settings = { ...DEFAULT_SETTINGS, runeDetection: { minSize: 9, maxSize: 48, minScore: 0.82 } }

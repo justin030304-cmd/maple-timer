@@ -40,6 +40,8 @@ export interface Settings {
   notificationSound: 'speech' | 'chime'
   voiceURI: string
   speechRate: number
+  huntMode: 'exp' | 'mana'
+  manaRoi: ROI | null
   expDetectionMode: 'visual' | 'ocr'
   expIdleSec: number
   runeDetection: RuneDetectorSettings

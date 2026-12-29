@@ -14,6 +14,7 @@ declare global {
     __cancelCount?: number
     __loadSpeechVoices?: () => void
     __experienceAnimation?: number
+    __manaAnimation?: number
     __ocrRecognizePosts?: number
   }
 }
@@ -876,6 +877,139 @@ test('reference-style region dialog preserves source coordinates through zoom an
   expect((await stored(page)).monitors[0].roi).toEqual(roi)
   await expect(page.getByText(/특수코어|특수 코어|스킬 알림/)).toHaveCount(0)
   await page.screenshot({path:'/tmp/maple-alert-rows.png',fullPage:true})
+})
+
+const manaMessage = '5초 동안 마나 소모가 없었습니다.'
+const barRegion = { x: .25, y: .75, width: .25, height: 24 / 720 }
+
+async function setupMana(page: Page, configured: boolean) {
+  await mockCapture(page)
+  await mockSpeech(page)
+  await page.addInitScript(({ key, configured, roi, defaults }) => {
+    if (localStorage.getItem(key)) return
+    localStorage.setItem(key, JSON.stringify({ version: 1, settings: {
+      ...defaults, huntMode: configured ? 'mana' : 'exp', manaRoi: configured ? roi : null,
+      expIdleSec: 5, expDetectionMode: 'ocr',
+      monitors: defaults.monitors.map(m => ({ ...m, enabled: m.kind === 'exp',
+        roi: m.kind === 'exp' ? { x: .125, y: .5, width: .25, height: .0625 } : null,
+        audio: { sound: 'speech', volume: 1, voiceURI: '', speechText: '' },
+      })),
+    } }))
+  }, { key: SETTINGS_KEY, configured, roi: barRegion, defaults: DEFAULT_SETTINGS })
+  await page.goto('/')
+}
+
+// Send distinct frames even when MP is stable. Animate a red HP bar outside the selection.
+async function drawMana(page: Page, fill: number) {
+  await page.evaluate(fill => {
+    clearInterval(window.__manaAnimation)
+    const { canvas, track } = window.__capture!
+    const g = canvas.getContext('2d')!
+    const draw = () => {
+      g.fillStyle = '#151a22'; g.fillRect(0, 0, canvas.width, canvas.height)
+      g.fillStyle = '#f84a5d'; g.fillRect(320, 510, 160 + Math.round(performance.now() / 10) % 160, 22)
+      g.fillStyle = '#289af8'; g.fillRect(320, 540, fill, 24)
+      g.font = 'bold 13px sans-serif'; g.fillStyle = '#ffffff'; g.fillText('MP     12,345 / 25,000', 326, 556)
+      track.requestFrame?.()
+    }
+    draw()
+    window.__manaAnimation = window.setInterval(draw, 100)
+  }, fill)
+}
+
+test('MP mode uses a manually drawn gauge and remembers it independently from the EXP region', async ({ page }) => {
+  await setupMana(page, false)
+  const modes = page.getByRole('group', { name: '사냥 멈춤 감지 방식' })
+  const mp = modes.getByRole('button', { name: 'MP 소모' })
+  const exp = modes.getByRole('button', { name: '경험치' })
+  await expect(exp).toHaveAttribute('aria-pressed', 'true')
+  await mp.click()
+  const row = card(page, '마나 소모')
+  await beginCapture(page)
+  await drawMana(page, 230)
+  await expect(row.locator('.timer-digits')).toHaveText('--:--')
+  await row.getByRole('button', { name: 'MP 바 영역 선택' }).click()
+  const dialog = page.getByRole('dialog', { name: 'MP 바 영역 선택' })
+  await expect(dialog.getByRole('button', { name: '바 윗선 클릭' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '적용' })).toBeDisabled()
+  const box = (await dialog.getByTestId('region-image').boundingBox())!
+  await page.mouse.move(box.x + .249 * box.width, box.y + .748 * box.height)
+  await page.mouse.down()
+  await page.mouse.move(box.x + .501 * box.width, box.y + .785 * box.height, { steps: 4 })
+  await page.mouse.up()
+  await expect(dialog.locator('.region-summary').getByRole('status')).toContainText('파란 MP 바가 보입니다')
+  await dialog.getByRole('button', { name: '적용' }).click()
+  await expect(row.locator('.tiny-status')).toHaveText('MP 감시 중')
+  const saved = await stored(page)
+  expect(saved.manaRoi.x).toBeCloseTo(.25, 2)
+  expect(saved.manaRoi.y).toBeCloseTo(.75, 2)
+  expect(saved.monitors.find((m: {kind: string}) => m.kind === 'exp').roi.x).toBe(.125)
+  await page.reload()
+  await expect(mp).toHaveAttribute('aria-pressed', 'true')
+  await expect(row.locator('.roi-link')).toHaveText('인식 영역 수정')
+  await exp.click()
+  await expect(card(page, '경험치 변화').locator('.roi-link')).toHaveText('인식 영역 수정')
+  await mp.click()
+  expect((await stored(page)).manaRoi).toEqual(saved.manaRoi)
+  await row.locator('.monitor-name').click()
+  await expect(row.getByText('경험치 영역 자동 찾기')).toHaveCount(0)
+  await row.getByRole('button', { name: '영역 초기화' }).click()
+  await expect(row.locator('.roi-link')).toHaveText('MP 바 영역 선택')
+  expect((await stored(page)).manaRoi).toBeNull()
+  expect((await stored(page)).monitors.find((m: {kind: string}) => m.kind === 'exp').roi.x).toBe(.125)
+})
+
+test('MP inactivity ignores recovery, alerts once, rearms on spend and pauses if the bar disappears', async ({ page }) => {
+  await setupMana(page, true)
+  await beginCapture(page)
+  await drawMana(page, 190)
+  const row = card(page, '마나 소모')
+  const timer = row.locator('.timer-digits')
+  const alerts = () => page.evaluate(() => window.__spoken!.map(x => x.text))
+  await expect(row.locator('.tiny-status')).toHaveText('MP 감시 중')
+  await expect(timer).toHaveText(/00:0[23]/)
+  await drawMana(page, 280)
+  await expect.poll(alerts, { timeout: 4200 }).toEqual([manaMessage])
+  await expect(timer).toHaveText('00:00')
+  await drawMana(page, 314)
+  await page.waitForTimeout(900)
+  expect(await alerts()).toEqual([manaMessage])
+  await drawMana(page, 260)
+  await expect(timer).toHaveText(/00:0[45]/)
+  await expect(row.locator('.experience-reading strong')).toHaveText(/\d/)
+  await expect.poll(alerts, { timeout: 7000 }).toEqual([manaMessage, manaMessage])
+  await drawMana(page, 220)
+  await expect(timer).toHaveText(/00:0[45]/)
+  await drawMana(page, 0)
+  await expect(row.getByRole('status')).toContainText('보류')
+  await expect(timer).toHaveText('--:--')
+  await page.waitForTimeout(5200)
+  expect(await alerts()).toEqual([manaMessage, manaMessage])
+  await drawMana(page, 240)
+  await expect(timer).toHaveText(/00:0[45]/)
+  await page.getByRole('button', { name: '공유 종료', exact: true }).click()
+  await expect(timer).toHaveText('--:--')
+})
+
+test('MP mode pauses on a stalled feed and switching modes cancels its deadline', async ({ page }) => {
+  await setupMana(page, true)
+  await beginCapture(page)
+  await drawMana(page, 210)
+  const row = card(page, '마나 소모')
+  await expect(row.locator('.tiny-status')).toHaveText('MP 감시 중')
+  await page.evaluate(() => clearInterval(window.__manaAnimation))
+  await expect(row.getByRole('status')).toContainText('새 화면')
+  await page.waitForTimeout(2300)
+  expect(await page.evaluate(() => window.__spoken)).toEqual([])
+  await drawMana(page, 180)
+  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+  await expect(row.locator('.experience-reading strong')).toHaveText('아직 없음')
+  await row.getByRole('switch').click()
+  await expect(row.locator('.timer-digits')).toHaveText('OFF')
+  await page.locator('.hunt-mode').getByRole('button', { name: '경험치' }).click()
+  await expect(card(page, '경험치 변화').locator('.timer-digits')).toHaveText('OFF')
+  await page.waitForTimeout(5100)
+  expect(await page.evaluate(() => window.__spoken)).toEqual([])
 })
 
 test('experience region dialog locates a floating bar by clicking its top line', async ({ page }) => {

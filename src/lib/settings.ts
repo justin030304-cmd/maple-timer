@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notificationSound: 'speech',
   voiceURI: '',
   speechRate: 1,
+  huntMode: 'exp',
+  manaRoi: null,
   expDetectionMode: 'visual',
   expIdleSec: 60,
   runeDetection: { minSize: 5, maxSize: 36, minScore: 0.7 },
@@ -44,12 +46,16 @@ function browserStorage(): StorageLike | null {
   try { return typeof window === 'undefined' ? null : window.localStorage } catch { return null }
 }
 
+function readRegion(value: unknown) {
+  if (!isRecord(value)) return null
+  return normalizeROI({ x: Number(value.x), y: Number(value.y), width: Number(value.width), height: Number(value.height) })
+}
+
 function readMonitor(value: unknown): Monitor | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.id) || typeof value.name !== 'string' || !kinds.includes(value.kind as ModuleKind)) return null
   const durationSec = Math.round(bounded(value.durationSec, 300, 1, 86400))
-  // Only the minimap and EXP bar have user-editable coordinates. Old crops
-  // must never constrain a fresh search for buffs or the countdown.
-  const roi = (value.kind === 'rune' || value.kind === 'exp') && isRecord(value.roi) ? normalizeROI({ x: Number(value.roi.x), y: Number(value.roi.y), width: Number(value.roi.width), height: Number(value.roi.height) }) : null
+  // Keep the original EXP crop when switching to the separately saved MP bar.
+  const roi = value.kind === 'rune' || value.kind === 'exp' ? readRegion(value.roi) : null
   return {
     id: value.id, name: value.name.trim().slice(0, 60) || '이름 없는 모듈', kind: value.kind as ModuleKind,
     enabled: typeof value.enabled === 'boolean' ? value.enabled : true,
@@ -93,6 +99,8 @@ export function loadSettings(storage: StorageLike | null = browserStorage()): Se
       notificationSound: saved.notificationSound === 'chime' ? 'chime' : 'speech',
       voiceURI: typeof saved.voiceURI === 'string' ? saved.voiceURI.slice(0, 512) : defaults.voiceURI,
       speechRate: bounded(saved.speechRate, defaults.speechRate, 0.7, 1.3),
+      huntMode: saved.huntMode === 'mana' ? 'mana' : 'exp',
+      manaRoi: readRegion(saved.manaRoi),
       expDetectionMode: saved.expDetectionMode === 'ocr' ? 'ocr' : 'visual',
       expIdleSec: Math.round(bounded(saved.expIdleSec, defaults.expIdleSec, 5, 3600)),
       runeDetection: readRuneDetection(saved.runeDetection),

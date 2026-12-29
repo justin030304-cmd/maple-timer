@@ -1,4 +1,6 @@
 import type { Monitor, MonitorRuntime } from '../types'
+import { manaRuntime } from './mana'
+import type { ManaState } from './mana'
 
 export function formatTime(seconds: number): string {
   const safe = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0))
@@ -25,12 +27,13 @@ export interface TimerOptions {
   expIdleSec: number
   hasSource?: boolean
   exp?: ExpObservation
+  mana?: ManaState
   countdown?: {valid:boolean;expiresAt:number|null;lastReadAt:number|null;detail:string;error?:string}
   buff?: {identified?:boolean;seconds?:number|null;valid:boolean;expiresAt:number|null;lastReadAt:number|null;detail:string;error?:string}
   rune?: { present: boolean; score: number | null; frameError?: string | null }
 }
 
-/** Only fresh, confirmed numeric-region observations can drive the experience timer. */
+/** The hunting alert uses exactly one observation source at a time. */
 export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs: number, options: TimerOptions): MonitorRuntime {
   const base = {
     remainingSec: monitor.kind === 'rune' ? 0 : monitor.kind === 'exp' ? options.expIdleSec : monitor.durationSec,
@@ -55,6 +58,7 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
     return {...base,remainingSec,lastEventAt:buff.expiresAt,status:remainingSec<=0?'expired':remainingSec<=monitor.warnBeforeSec?'warning':'running',detail:buff.detail}
   }
   if (monitor.kind !== 'exp') return { ...base, status: 'no-sample', detail: '실제 인식용 샘플이 없습니다 · 자동 감지 준비 중' }
+  if (options.mana) return manaRuntime(options.mana, nowMs, options.expIdleSec)
 
   const exp = options.exp
   if (!exp || exp.loading) return {

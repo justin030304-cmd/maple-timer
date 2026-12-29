@@ -428,3 +428,16 @@ main { max-width: 1308px; padding: 25px 24px; }
 
 .monitor-bottom .auto-mode { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-ink); font-size: 14px; font-weight: 700; }
 .monitor-item.disabled .auto-mode { color: var(--muted); }
+
+.module-heading .hunt-mode {
+  flex-wrap: nowrap; margin-left: auto; gap: 3px; padding: 3px;
+  border: 1px solid #d5e5dc; border-radius: 8px; background: #eff5f1;
+}
+.hunt-mode button {
+  border: 0; border-radius: 5px; padding: 7px 13px; background: transparent;
+  color: var(--accent-ink); font-size: 14px; font-weight: 700; white-space: nowrap;
+}
+.hunt-mode button[aria-pressed='true'] { background: #28734f; color: #fff; }
+@media (max-width: 480px) {
+  .hunt-mode button { padding: 6px 8px; font-size: 13px; }
+}
