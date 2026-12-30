@@ -24,6 +24,7 @@ export function selectVoice(voices: readonly SpeechSynthesisVoice[], voiceURI = 
 
 export type SpeechController = Pick<SpeechSynthesis, 'getVoices' | 'speak' | 'cancel' | 'resume'>
 export interface SpeechOptions {
+  monitorId?: string
   volume: number
   rate: number
   expiresAt?: number
@@ -48,6 +49,7 @@ export class SpeechNotifier {
   private readonly createUtterance: UtteranceFactory
   private pending: Request[] = []
   private current: SpeechSynthesisUtterance | null = null
+  private currentMonitor?: string
   private startWatchdog: ReturnType<typeof setTimeout> | null = null
   private endWatchdog: ReturnType<typeof setTimeout> | null = null
 
@@ -98,6 +100,7 @@ export class SpeechNotifier {
       utterance.volume = clamp(request.options.volume, 0, 1, .5)
       utterance.pitch = 1
       this.current = utterance
+      this.currentMonitor = request.options.monitorId
       const finish = (failure: string | null, cancelCurrent = false) => {
         if (this.current !== utterance) return
         this.clearWatchdogs()
@@ -158,9 +161,13 @@ export class SpeechNotifier {
     this.endWatchdog = null
   }
 
-  stop(): void {
+  /** A module edit must leave unrelated speech and queued alerts intact. */
+  stop(monitorId?: string): void {
+    if (monitorId !== undefined) {
+      this.pending = this.pending.filter(request => request.options.monitorId !== monitorId)
+      if (!this.current || this.currentMonitor !== monitorId) return
+    } else this.pending = []
     this.clearWatchdogs()
-    this.pending = []
     if (this.current) {
       this.current.onstart = null
       this.current.onend = null
@@ -168,5 +175,6 @@ export class SpeechNotifier {
     }
     this.current = null
     try { this.synthesis?.cancel() } catch { /* teardown must also work in unsupported/privacy modes */ }
+    if (monitorId !== undefined) this.pump()
   }
 }

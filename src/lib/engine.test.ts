@@ -59,6 +59,10 @@ describe('experience number OCR inactivity', () => {
     expect(timerRuntime(expMonitor, null, 40000, expOptions(40000, { lastReadAt: null })).status).toBe('error')
     expect(timerRuntime(expMonitor, null, 40000, expOptions(40000, { lastReadAt: Number.NaN })).status).toBe('error')
   })
+  it('requires a fresh EXP sample across the deadline even before the stale timeout', () => {
+    expect(timerRuntime(expMonitor, null, 32000, expOptions(30999)).status).toBe('running')
+    expect(timerRuntime(expMonitor, null, 32000, expOptions(31000)).status).toBe('expired')
+  })
   it('keeps established visual monitoring active during a change check without allowing expiry', () => {
     expect(timerRuntime(expMonitor, null, 40000, expOptions(40000, { changePending: true }))).toMatchObject({ status: 'running', remainingSec: 30, lastEventAt: 1000 })
     expect(timerRuntime(expMonitor, null, 40000, expOptions(35999, { changePending: true })).status).toBe('error')

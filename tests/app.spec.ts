@@ -14,6 +14,7 @@ declare global {
     __cancelCount?: number
     __loadSpeechVoices?: () => void
     __experienceAnimation?: number
+    __previewPngs?: number
     __manaAnimation?: number
     __ocrRecognizePosts?: number
   }
@@ -108,6 +109,24 @@ async function seedExperience(page: Page, expIdleSec = 5) {
   } })
 }
 
+// Static digits in a live capture still arrive on new frames. Change one
+// pixel outside the measured region so the browser continues delivering them.
+async function keepExperienceLive(page: Page) {
+  await page.evaluate(() => {
+    const { canvas, track } = window.__capture!
+    const context = canvas.getContext('2d')!
+    let phase = false
+    window.__experienceAnimation = window.setInterval(() => {
+      context.save()
+      context.fillStyle = phase ? '#111' : '#333'
+      context.fillRect(0, 0, 1, 1)
+      context.restore()
+      track.requestFrame?.()
+      phase = !phase
+    }, 160)
+  })
+}
+
 /** A generated green EXP bar is an integration fixture, not a game screenshot. */
 async function drawExperience(page: Page, text: string, animateBar = false, dimBorders = false) {
   await page.evaluate(({ text, animate, dimBorders }) => {
@@ -138,6 +157,7 @@ async function drawExperience(page: Page, text: string, animateBar = false, dimB
     draw()
     if (animate) window.__experienceAnimation = window.setInterval(draw, 220)
   }, { text, animate: animateBar, dimBorders })
+  if (!animateBar) await keepExperienceLive(page)
 }
 
 const experienceMessage = '경험치 숫자가 5초 동안 변하지 않았습니다.'
@@ -319,6 +339,21 @@ test('missing Korean voices show an error without playing a bell or changing the
   expect((await stored(page)).notificationSound).toBe('speech')
 })
 
+test('editing hunt mode leaves a pending rune voice alone, disabling the rune stops it', async ({ page }) => {
+  await mockSpeech(page, false, true)
+  await page.goto('/')
+  const rune = card(page, '룬')
+  await rune.locator('.monitor-name').click()
+  await rune.getByRole('button', { name: '소리 미리 듣기' }).click()
+  await expect.poll(() => page.evaluate(() => window.__spoken!.length)).toBe(1)
+  const before = await page.evaluate(() => window.__cancelCount!)
+  await page.getByRole('button', { name: 'MP 소모', exact: true }).click()
+  expect(await page.evaluate(() => window.__cancelCount!)).toBe(before)
+  await expect(rune.getByRole('button', { name: '재생 대기 중…', exact: true })).toBeDisabled()
+  await rune.getByRole('switch').click()
+  expect(await page.evaluate(() => window.__cancelCount!)).toBe(before + 1)
+})
+
 test('stalled speech reports a visual error without a bell and muting cancels a later pending timeout', async ({ page }) => {
   await trackBellNotes(page)
   await mockSpeech(page, false, true)
@@ -428,7 +463,51 @@ test('actual WASM OCR reads exact large EXP values, ignores bar animation, and p
   expect(requests.filter(request => request.method !== 'GET' || request.body !== null || (/^https?:/.test(request.url) && new URL(request.url).hostname !== '127.0.0.1'))).toEqual([])
 })
 
-test('numeric EXP inactivity stays visible without speaking before user audio activation', async ({ page }) => {
+for (const mode of ['visual', 'ocr'] as const) {
+  test(`${mode} EXP holds its alarm when capture stops and starts a new interval on resume`, async ({ page }) => {
+    test.setTimeout(35_000)
+    await mockCapture(page)
+    await mockSpeech(page)
+    const roi = mode === 'ocr' ? { x: .1, y: .1, width: .4, height: .2 } : { x: .1, y: 120 / 720, width: .4, height: 48 / 720 }
+    await page.addInitScript(({ key, settings }) => {
+      localStorage.setItem(key, JSON.stringify({ version: 1, settings }))
+    }, { key: SETTINGS_KEY, settings: { ...DEFAULT_SETTINGS, expIdleSec: 5, expDetectionMode: mode,
+      monitors: DEFAULT_SETTINGS.monitors.map(m => ({ ...m, enabled: m.kind === 'exp', roi: m.kind === 'exp' ? roi : null })),
+    } })
+    await page.addInitScript(() => {
+      const encode = HTMLCanvasElement.prototype.toDataURL
+      window.__previewPngs = 0
+      HTMLCanvasElement.prototype.toDataURL = function (...args) {
+        if (args[0] === 'image/png') window.__previewPngs!++
+        return encode.apply(this, args)
+      }
+    })
+    await page.goto('/')
+    await beginCapture(page)
+    await drawExperience(page, '586,571,406,212,585 [67.391%]')
+    const row = card(page, '경험치 변화')
+    await expect(row.locator('.tiny-status')).toHaveText('숫자 감시 중', { timeout: 12000 })
+    await expect(row.locator('.timer-digits')).toHaveText(/00:0[23]/)
+    await page.evaluate(() => clearInterval(window.__experienceAnimation))
+    await expect(row.locator('.tiny-status')).toHaveText('인식 실패', { timeout: 7000 })
+    await expect(experienceLog(page)).toHaveCount(0)
+    expect(await page.evaluate(() => window.__spoken)).toEqual([])
+    await keepExperienceLive(page)
+    await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+    await expect(experienceLog(page)).toHaveCount(0)
+    expect(await page.evaluate(() => window.__previewPngs)).toBe(0)
+    await row.locator('.monitor-name').click()
+    await expect(row.getByRole('img', { name: '경험치 원본 인식 영역', exact: true })).toBeVisible()
+    await row.locator('.monitor-name').click()
+    await expect(experienceLog(page)).toHaveCount(1, { timeout: 8000 })
+  })
+}
+
+test('numeric EXP inactivity stays visible without speaking when the browser blocks audio activation', async ({ page }) => {
+  // The share button now attempts to unlock audio before opening the picker.
+  await page.addInitScript(() => {
+    AudioContext.prototype.resume = async () => { throw new DOMException('blocked', 'NotAllowedError') }
+  })
   test.setTimeout(45_000)
   await mockCapture(page)
   await mockSpeech(page)
@@ -802,6 +881,7 @@ test('visual EXP auto-locates real video digits, alerts on a frozen number and r
   await page.goto('/')
   await page.getByRole('button', {name:'소리 알림 활성화', exact:true}).click()
   await beginCapture(page)
+  await keepExperienceLive(page)
   const draw = async (index: number) => page.evaluate(async index => {
     const img = new Image(); img.src = '/experience-video-strips.png'; await img.decode()
     const capture = window.__capture!, ctx = capture.canvas.getContext('2d')!
@@ -972,7 +1052,12 @@ test('MP inactivity ignores recovery, alerts once, rearms on spend and pauses if
   await expect.poll(alerts, { timeout: 4200 }).toEqual([manaMessage])
   await expect(timer).toHaveText('00:00')
   await drawMana(page, 314)
-  await page.waitForTimeout(900)
+  await row.locator('.monitor-name').click()
+  const threshold = row.getByRole('spinbutton')
+  await threshold.fill('6')
+  await page.waitForTimeout(1300)
+  await threshold.fill('5')
+  await page.waitForTimeout(300)
   expect(await alerts()).toEqual([manaMessage])
   await drawMana(page, 260)
   await expect(timer).toHaveText(/00:0[45]/)
@@ -1503,6 +1588,7 @@ test('a single changed EXP digit resets visual inactivity before expiry without 
   await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,expDetectionMode:'visual',expIdleSec:5,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='exp',roi:m.kind==='exp'?{x:.1,y:.17,width:370/1280,height:26/720}:null}))}})
   await page.goto('/')
   await beginCapture(page)
+  await keepExperienceLive(page)
   const draw=async(n:number)=>page.evaluate(async n=>{
     const image=new Image();image.src='/tests/fixtures/experience-single-digit.png';await image.decode()
     const capture=window.__capture!,ctx=capture.canvas.getContext('2d')!
@@ -1526,6 +1612,7 @@ test('recorded EXP changes keep monitoring active while confirmations suppress p
   await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,expDetectionMode:'visual',expIdleSec:5,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='exp',roi:m.kind==='exp'?{x:128/1280,y:120/720,width:380/1280,height:30/720}:null}))}})
   await page.goto('/')
   await beginCapture(page)
+  await keepExperienceLive(page)
   await page.evaluate(async()=>{
     const capture=window.__capture!,ctx=capture.canvas.getContext('2d')!,video=document.createElement('video')
     const state=window as unknown as {expVideoEnded:boolean;expStatuses:string[]}

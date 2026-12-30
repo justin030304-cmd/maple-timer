@@ -2,14 +2,18 @@ import { expect, test, type Page } from '@playwright/test'
 import { DEFAULT_SETTINGS, SETTINGS_KEY } from '../src/lib/settings'
 
 type Layout = 'standard' | 'shifted' | 'resized' | 'empty'
-type Game = { layout: (mode: Layout) => void; timerAreas: number[] }
+type Game = { layout: (mode: Layout) => void; timerAreas: number[]; searches: { targets: string[]; transferred: boolean; templates: boolean }[] }
 
 async function installGame(page: Page) {
   await page.addInitScript(() => {
     const game = window as unknown as Game
     game.timerAreas = []
+    game.searches = []
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (data, transfer?: Transferable[] | StructuredSerializeOptions) {
+      if (data?.frame && data.targets) game.searches.push({
+        targets: data.targets, transferred: Array.isArray(transfer) && transfer.includes(data.frame.data.buffer), templates: !!data.templates,
+      })
       if (data?.frame && 'cached' in data) game.timerAreas.push(data.frame.width * data.frame.height)
       return Reflect.apply(send, this, [data, transfer])
     }
@@ -88,5 +92,29 @@ test('old crops cannot pin a search, disabled targets stay off and a failed time
   await expect(timer.locator('.row-rule')).toContainText('4초 전')
   await expect(page.locator('.kind-buff .timer-digits')).toHaveText(['29초', 'OFF'])
   await expect(page.locator('.kind-buff .roi-link, .kind-countdown .roi-link')).toHaveCount(0)
+  await page.getByRole('button', { name: '공유 종료' }).click()
+})
+
+test('buffs share a search while setting changes preserve independently tracked icons', async ({ page }) => {
+  await installGame(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: '화면 공유 시작' }).click()
+  const potion = page.locator('.kind-buff').first()
+  const union = page.locator('.kind-buff').last()
+  const searches = () => page.evaluate(() => (window as unknown as Game).searches)
+  await expect(page.locator('.kind-buff canvas')).toHaveCount(2, { timeout: 10000 })
+  const initial = await searches()
+  expect(initial).toHaveLength(1)
+  expect(initial[0]).toEqual({ targets: ['potion', 'union-wealth'], transferred: true, templates: true })
+  await potion.locator('.monitor-name').click()
+  await potion.getByRole('spinbutton').fill('8')
+  await page.waitForTimeout(1000)
+  expect(await searches()).toEqual(initial)
+  await potion.getByRole('switch').click()
+  await expect(potion.locator('.timer-digits')).toHaveText('OFF')
+  await expect(union.locator('canvas')).toBeVisible()
+  await potion.getByRole('switch').click()
+  await expect(page.locator('.kind-buff canvas')).toHaveCount(2)
+  expect((await searches()).slice(initial.length)).toEqual([{ targets: ['potion'], transferred: true, templates: false }])
   await page.getByRole('button', { name: '공유 종료' }).click()
 })

@@ -1,35 +1,54 @@
+import { captureArea, clipArea } from './searchFrame'
+import type { FrameSize } from './searchFrame'
 import type { PixelFrame } from './analysis'
 import type { ROI } from '../types'
 
 const pale = (r: number, g: number, b: number) => Math.min(r, g, b) >= 100 && Math.max(r, g, b) - Math.min(r, g, b) <= 70
 
-/** Locate a bottom lime EXP strip and its nearby pale numeric row. */
-export function locateExperienceRegion(frame: PixelFrame, barHintY?: number): ROI | null {
-  const { width, height, data } = frame
-  if (data.length !== width * height * 4) return null
-  let barY = -1
+function searchRows(height: number, barHintY?: number) {
   const hinted = barHintY !== undefined && Number.isFinite(barHintY)
   const centre = hinted ? Math.round(Math.max(0, Math.min(1, barHintY)) * (height - 1)) : height - 1
   const radius = Math.max(16, Math.round(height * .035))
   const startY = hinted ? Math.min(height - 1, centre + radius) : height - 1
   const endY = hinted ? Math.max(0, centre - radius) : Math.floor(height * .85)
+  return { hinted, centre, startY, endY, margin: Math.max(16, Math.round(height * .03)) }
+}
+
+/** Keep every row the full-size detector can inspect, including glyph padding. */
+export function experienceSearchArea(size: FrameSize, barHintY?: number) {
+  const { startY, endY, margin } = searchRows(size.height, barHintY)
+  return clipArea(size, 0, endY - margin - 2, size.width, startY + margin + 3)
+}
+
+export function captureExperienceRegion(context: CanvasRenderingContext2D, video: HTMLVideoElement, barHintY?: number) {
+  const size = { width: video.videoWidth, height: video.videoHeight }
+  const area = experienceSearchArea(size, barHintY)
+  return locateExperienceRegion(captureArea(context, video, size, area), barHintY, area.y, size.height)
+}
+
+/** Locate a lime EXP strip and return coordinates relative to the original video. */
+export function locateExperienceRegion(frame: PixelFrame, barHintY?: number, offsetY = 0, sourceHeight = frame.height): ROI | null {
+  const { width, height, data } = frame
+  if (data.length !== width * height * 4) return null
+  let barY = -1
+  const { hinted, centre, startY, endY, margin } = searchRows(sourceHeight, barHintY)
   let bestDistance = Infinity
-  for (let y = startY; y >= endY; y--) {
+  for (let y = startY - offsetY; y >= endY - offsetY; y--) {
     let run = 0
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4
       const r = data[i], g = data[i + 1], b = data[i + 2]
       run = g > 100 && r > 45 && g >= r * .95 && b < g * .5 ? run + 1 : 0
       if (run >= Math.max(30, width * .025)) {
-        if (!hinted || Math.abs(y - centre) < bestDistance) { barY = y; bestDistance = Math.abs(y - centre) }
+        if (!hinted || Math.abs(y + offsetY - centre) < bestDistance) { barY = y; bestDistance = Math.abs(y + offsetY - centre) }
         break
       }
     }
     if (barY >= 0 && !hinted) break
   }
   if (barY < 0) return null
-  let top = Math.max(0, barY - Math.max(16, Math.round(height * .03)))
-  let bottom = Math.min(height - 1, barY + Math.max(16, Math.round(height * .03)))
+  let top = Math.max(0, barY - margin)
+  let bottom = Math.min(height - 1, barY + margin)
   // A click targets the bar's TOP edge, not its bottom. Search both sides,
   // then isolate the closest text line so HP/MP above it cannot join the ROI.
   const lines: { top: number; bottom: number; distance: number }[] = []
@@ -91,7 +110,7 @@ export function locateExperienceRegion(frame: PixelFrame, barHintY?: number): RO
   }
   if (lastRow - first < 4 || lastRow - first > 60) return null
   const y = Math.max(0, first - 2), end = Math.min(height, lastRow + 3)
-  return { x: left / width, y: y / height, width: (right - left) / width, height: (end - y) / height }
+  return { x: left / width, y: (y + offsetY) / sourceHeight, width: (right - left) / width, height: (end - y) / sourceHeight }
 }
 
 export interface GlyphSample { mask: Uint8Array; width: number; height: number; ink: number }

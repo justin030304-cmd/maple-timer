@@ -67,7 +67,7 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
     detail: exp?.loading ? '경험치 숫자 인식 모델 준비 중' : '경험치 숫자 인식 · 첫 값 대기 중',
   }
   if (exp.error) return { ...base, status: 'error', detail: exp.error }
-  if (exp.confirming) return { ...base, status: 'waiting', detail: '경험치 숫자 연속 확인 중' }
+  if (exp.confirming && (exp.lastReadAt === null || nowMs - exp.lastReadAt <= 4000)) return { ...base, status: 'waiting', detail: '경험치 숫자 연속 확인 중' }
   if (!exp.valid || !exp.value?.trim()) return { ...base, status: 'error', detail: '경험치 숫자를 읽지 못했습니다. 초록색 경험치 바의 숫자 부분으로 인식 영역을 조정해 주세요.' }
   if (exp.lastReadAt === null || !Number.isFinite(exp.lastReadAt) || nowMs - exp.lastReadAt > 4000) return {
     ...base,
@@ -79,7 +79,8 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
 
   const elapsed = Math.max(0, (nowMs - exp.lastChangedAt) / 1000)
   const remainingSec = Math.max(0, base.remainingSec - elapsed)
-  const status = remainingSec <= 0 ? 'expired' : 'running'
+  // A wall-clock tick alone cannot prove inactivity on a stalled capture.
+  const status = exp.lastReadAt >= exp.lastChangedAt + base.remainingSec * 1000 ? 'expired' : 'running'
   const detail = status === 'expired'
     ? '경험치 숫자 변화 없음 · 설정 시간 경과'
     : '경험치 숫자 변화 감시 중'

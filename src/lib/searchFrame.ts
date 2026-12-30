@@ -21,3 +21,17 @@ export function captureArea(ctx: CanvasRenderingContext2D, source: HTMLVideoElem
     width * source.videoWidth / size.width, height * source.videoHeight / size.height, 0, 0, width, height)
   return ctx.getImageData(0, 0, width, height)
 }
+
+/** A polling timer can tick several times while the capture track is frozen.
+ * Give each detector its own cursor, independent of the pixels in its ROI. */
+export function createFrameCursor(stream: MediaStream) {
+  const track = stream.getVideoTracks()[0]
+  let lastFrame: number | undefined
+  return (video: HTMLVideoElement) => {
+    if (!track || track.muted || track.readyState !== 'live') return false
+    const frame = video.getVideoPlaybackQuality?.().totalVideoFrames ?? video.currentTime
+    if (frame === lastFrame) return false
+    lastFrame = frame
+    return true
+  }
+}

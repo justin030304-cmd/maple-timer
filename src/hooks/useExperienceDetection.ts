@@ -1,3 +1,4 @@
+import { createFrameCursor } from '../lib/searchFrame';
 import { useExperienceVisual } from './useExperienceVisual';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -21,7 +22,8 @@ const emptyView = (): ExperienceView => ({ observation: undefined, value: null, 
 
 /** One local OCR job at a time. ROI changes invalidate in-flight results while
  * retaining the worker; stopping sharing terminates it and cancels all polling. */
-function useExperienceOcr({ stream, videoRef, monitor }: {
+function useExperienceOcr({ stream, videoRef, monitor, showPreview }: {
+  showPreview: RefObject<boolean>;
   stream: MediaStream | null;
   videoRef: RefObject<HTMLVideoElement | null>;
   monitor: Monitor | undefined;
@@ -47,7 +49,8 @@ function useExperienceOcr({ stream, videoRef, monitor }: {
   }, [stream, monitor?.id, monitor?.enabled, roi?.x, roi?.y, roi?.width, roi?.height, retryVersion, active]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !stream) return;
+    const freshFrame = createFrameCursor(stream);
     fatalError.current = null;
     setView((previous) => ({ ...previous, observation: { value: null, lastChangedAt: null, lastReadAt: null, valid: false, loading: true } }));
     let disposed = false;
@@ -74,18 +77,19 @@ function useExperienceOcr({ stream, videoRef, monitor }: {
       let capturedAt: number;
       try {
         if (!currentROI || !video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) throw new Error('공유 화면을 읽을 수 없습니다. 게임 창이 최소화되었는지 확인해 주세요.');
+        if (!freshFrame(video)) { schedule(); return; }
         const width = Math.max(1, Math.round(currentROI.width * video.videoWidth));
         const height = Math.max(1, Math.round(currentROI.height * video.videoHeight));
         if (width > 4096 || height > 256) throw new Error('경험치 인식 영역이 너무 큽니다. 하단 연두색 바의 숫자 부분만 좁게 지정해 주세요.');
         if (!context || !preparedContext) throw new Error('경험치 인식용 화면을 만들 수 없습니다. 브라우저를 확인해 주세요.');
         if (crop.width !== width || crop.height !== height) { crop.width = width; crop.height = height; }
         context.drawImage(video, currentROI.x * video.videoWidth, currentROI.y * video.videoHeight, currentROI.width * video.videoWidth, currentROI.height * video.videoHeight, 0, 0, width, height);
-        sourcePreview = crop.toDataURL('image/png');
+        sourcePreview = showPreview.current ? crop.toDataURL('image/png') : null;
         capturedAt = Date.now();
         image = context.getImageData(0, 0, width, height);
         const prepared = prepareExperienceImage(image, { preserveAntialias: true });
-        preparedCanvas.width = prepared.width;
-        preparedCanvas.height = prepared.height;
+        if (preparedCanvas.width !== prepared.width) preparedCanvas.width = prepared.width;
+        if (preparedCanvas.height !== prepared.height) preparedCanvas.height = prepared.height;
         preparedContext.putImageData(new ImageData(new Uint8ClampedArray(prepared.data), prepared.width, prepared.height), 0, 0);
       } catch (error) {
         if (!disposed && sampleGeneration === generation.current) {
@@ -110,7 +114,7 @@ function useExperienceOcr({ stream, videoRef, monitor }: {
           value: next.state.value,
           confidence: result.confidence,
           rawText: result.text.slice(0, 180),
-          preview: preparedCanvas.toDataURL('image/png'),
+          preview: showPreview.current ? preparedCanvas.toDataURL('image/png') : null,
           sourcePreview,
           observation: {
             value: next.state.value?.display ?? null,
@@ -152,20 +156,23 @@ function useExperienceOcr({ stream, videoRef, monitor }: {
       if (readerRef.current === reader) readerRef.current = null;
       void reader?.terminate().catch(() => {});
     };
-  }, [stream, videoRef, monitor?.id, monitor?.enabled, active, retryVersion]);
+  }, [stream, videoRef, monitor?.id, monitor?.enabled, active, retryVersion, showPreview]);
 
   const retry = useCallback(() => { setRetryVersion((previous) => previous + 1); }, []);
   return { ...view, retry };
 }
 
-export function useExperienceDetection({ stream, videoRef, monitor, mode }: {
+export function useExperienceDetection({ stream, videoRef, monitor, mode, expanded }: {
+  expanded: boolean;
   stream: MediaStream | null;
   videoRef: RefObject<HTMLVideoElement | null>;
   monitor: Monitor | undefined;
   mode: 'ocr' | 'visual';
 }) {
-  const ocr = useExperienceOcr({ stream: mode === 'ocr' ? stream : null, videoRef, monitor });
+  const showPreview = useRef(expanded);
+  showPreview.current = expanded;
+  const ocr = useExperienceOcr({ stream: mode === 'ocr' ? stream : null, videoRef, monitor, showPreview });
   const [retryVersion, setRetryVersion] = useState(0);
-  const visual = useExperienceVisual(mode === 'visual' ? stream : null, videoRef, monitor, retryVersion);
+  const visual = useExperienceVisual(mode === 'visual' ? stream : null, videoRef, monitor, retryVersion, showPreview);
   return mode === 'ocr' ? ocr : { ...emptyView(), ...visual, retry: () => setRetryVersion(value => value + 1) };
 }

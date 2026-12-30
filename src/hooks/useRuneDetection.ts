@@ -35,10 +35,24 @@ export function useRuneDetection({ stream, videoRef, monitor, settings, onDetect
     if (!stream || !monitor?.enabled || !roi) return;
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
+    let displayed: RuneObservation | undefined;
+    let outline: ROI | null | undefined;
+    const publish = (next: RuneObservation) => {
+      if (displayed && displayed.present === next.present && displayed.score === next.score &&
+        displayed.frameError === next.frameError && displayed.hint === next.hint) return;
+      displayed = next;
+      setObservation(next);
+    };
+    const highlight = (box: ROI | null) => {
+      if (outline === box || (outline && box && outline.x === box.x && outline.y === box.y &&
+        outline.width === box.width && outline.height === box.height)) return;
+      outline = box;
+      setCandidate(box);
+    };
     const fail = (message: string) => {
       presence.current = advanceRuneState(presence.current, null, Date.now(), DEFAULT_RUNE_PRESENCE_OPTIONS).state;
-      setObservation({ present: presence.current.present, score: null, frameError: message });
-      setCandidate(null);
+      publish({ present: presence.current.present, score: null, frameError: message });
+      highlight(null);
     };
     const id = window.setInterval(() => {
       const video = videoRef.current;
@@ -69,20 +83,22 @@ export function useRuneDetection({ stream, videoRef, monitor, settings, onDetect
         const timestamp = Date.now();
         const next = advanceRuneState(presence.current, result.candidate !== null, timestamp, DEFAULT_RUNE_PRESENCE_OPTIONS);
         presence.current = next.state;
-        setObservation({
+        publish({
           present: next.state.present,
           score: result.candidate?.score ?? null,
           frameError: null,
           hint: scale < .6 ? '인식 영역이 넓습니다. 작은 아이콘을 보려면 미니맵 부분만 좁게 지정해 주세요.' : undefined,
         });
         const found = result.candidate;
-        if (found) setCandidate({
-          x: roi.x + found.x / width * roi.width,
-          y: roi.y + found.y / height * roi.height,
-          width: found.width / width * roi.width,
-          height: found.height / height * roi.height,
-        });
-        else if (!next.state.present) setCandidate(null);
+        if (found) {
+          const box = {
+            x: roi.x + found.x / width * roi.width,
+            y: roi.y + found.y / height * roi.height,
+            width: found.width / width * roi.width,
+            height: found.height / height * roi.height,
+          };
+          highlight(box);
+        } else if (!next.state.present) highlight(null);
         if (next.triggered) callbackRef.current(timestamp);
       } catch {
         fail('룬 인식 영역의 분석에 실패했습니다. 영역을 다시 지정하거나 화면을 다시 공유해 주세요.');

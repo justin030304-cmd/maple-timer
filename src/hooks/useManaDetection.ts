@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { ROI } from '../types'
 import { advanceMana, emptyMana, isManaBarSize, readManaEdge } from '../lib/mana'
 import type { ManaState } from '../lib/mana'
 import { roiToPixels } from '../lib/roi'
-import { captureArea } from '../lib/searchFrame'
+import { captureArea, createFrameCursor } from '../lib/searchFrame'
 
 interface ManaView { stream: MediaStream; roi: ROI; state: ManaState }
 
-export function useManaDetection(stream: MediaStream | null, videoRef: RefObject<HTMLVideoElement | null>, roi: ROI | null) {
+export function useManaDetection(stream: MediaStream | null, videoRef: RefObject<HTMLVideoElement | null>, roi: ROI | null, idleSec: number) {
+  const limit = useRef(idleSec)
+  limit.current = idleSec
   const [view, setView] = useState<ManaView | null>(null)
   useEffect(() => {
     setView(null)
@@ -16,11 +18,25 @@ export function useManaDetection(stream: MediaStream | null, videoRef: RefObject
     const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
     const track = stream.getVideoTracks()[0]
     let state = emptyMana
-    let width = 0, height = 0, lastFrame = -1
+    let width = 0, height = 0
+    const freshFrame = createFrameCursor(stream)
+    let displayed = emptyMana
+    const publish = () => {
+      // Sample at full speed. Publish changed activity, any pending drop,
+      // and the first fresh frame across the deadline without delay.
+      const before = displayed.lastReadAt ?? 0, after = state.lastReadAt ?? 0
+      const deadline = (state.idleSince ?? 0) + limit.current * 1000
+      if (state.lastSpentAt === displayed.lastSpentAt && state.idleSince === displayed.idleSince
+        && state.error === displayed.error && (state.edge === null) === (displayed.edge === null)
+        && !state.pending && !displayed.pending && after >= before && after - before < 1000
+        && !(before < deadline && after >= deadline)) return
+      displayed = state
+      setView({ stream, roi, state })
+    }
     const invalidate = (error: string) => {
       if (state.error === error) return
       state = { ...emptyMana, lastSpentAt: state.lastSpentAt, error }
-      setView({ stream, roi, state })
+      publish()
     }
     const sample = () => {
       const video = videoRef.current
@@ -32,7 +48,6 @@ export function useManaDetection(stream: MediaStream | null, videoRef: RefObject
         width = video.videoWidth
         height = video.videoHeight
         state = { ...emptyMana, lastSpentAt: state.lastSpentAt }
-        lastFrame = -1
       }
       const area = roiToPixels(roi, width, height)
       if (!area || !isManaBarSize(area.width, area.height)) {
@@ -41,12 +56,10 @@ export function useManaDetection(stream: MediaStream | null, videoRef: RefObject
       }
       try {
         // Repeated reads of a frozen frame cannot confirm a change or an alarm.
-        const frame = video.getVideoPlaybackQuality?.().totalVideoFrames ?? video.currentTime
-        if (frame === lastFrame) return
-        lastFrame = frame
+        if (!freshFrame(video)) return
         const image = captureArea(context, video, { width, height }, area)
         state = advanceMana(state, readManaEdge(image), Date.now())
-        setView({ stream, roi, state })
+        publish()
       } catch {
         invalidate('MP 바를 읽지 못했습니다. 화면 공유와 선택한 영역을 확인해 주세요.')
       }

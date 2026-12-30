@@ -13,17 +13,23 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
   const contextRef = useRef<AudioContext | null>(null);
   const unlocked = useRef(false);
   const audioEpoch = useRef(0);
-  const oscillators = useRef(new Set<OscillatorNode>());
+  const monitorEpochs = useRef(new Map<string, number>());
+  const previewMonitor = useRef<string | undefined>(undefined);
+  const oscillators = useRef(new Map<OscillatorNode, string | undefined>());
   const mounted = useRef(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  const stop = useCallback(() => {
-    audioEpoch.current++;
-    speechRef.current?.stop();
-    oscillators.current.forEach(oscillator => { try { oscillator.stop(); } catch { /* Already ended. */ } });
-    oscillators.current.clear();
-    setTesting(false);
+  const stop = useCallback((monitorId?: string) => {
+    if (monitorId === undefined) audioEpoch.current++;
+    else monitorEpochs.current.set(monitorId, (monitorEpochs.current.get(monitorId) ?? 0) + 1);
+    speechRef.current?.stop(monitorId);
+    for (const [oscillator, owner] of oscillators.current) {
+      if (monitorId !== undefined && owner !== monitorId) continue;
+      try { oscillator.stop(); } catch { /* Already ended. */ }
+      oscillators.current.delete(oscillator);
+    }
+    if (monitorId === undefined || previewMonitor.current === monitorId) setTesting(false);
   }, []);
 
   useEffect(() => {
@@ -48,7 +54,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
       clearTimeout(retry);
       synthesis?.removeEventListener('voiceschanged', updateVoices);
       audioEpoch.current++;
-      oscillators.current.forEach(oscillator => { try { oscillator.stop(); } catch { /* Already ended. */ } });
+      oscillators.current.forEach((_, oscillator) => { try { oscillator.stop(); } catch { /* Already ended. */ } });
       oscillators.current.clear();
       speechRef.current?.stop();
       speechRef.current = null;
@@ -79,12 +85,14 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     }
   }, [notify]);
 
-  const chime = useCallback(async (kind: 'chime' | 'dingdong', volume: number, expiresAt?: number) => {
+  const chime = useCallback(async (kind: 'chime' | 'dingdong', volume: number, expiresAt?: number, monitorId?: string) => {
+    const version = monitorId && monitorEpochs.current.get(monitorId);
     const epoch = audioEpoch.current;
     try {
       const context = contextRef.current ?? new AudioContext();
       contextRef.current = context;
       await context.resume();
+      if (monitorId && version !== monitorEpochs.current.get(monitorId)) return false;
       if (!mounted.current || epoch !== audioEpoch.current || context.state !== 'running') return false;
       if (expiresAt !== undefined && Date.now() >= expiresAt) return false;
       unlocked.current = true;
@@ -92,7 +100,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
       if (volume === 0) return true;
       const nodes = scheduleNotificationTones(context, kind, volume, settingsRef.current.alertBoost);
       for (const oscillator of nodes) {
-        oscillators.current.add(oscillator);
+        oscillators.current.set(oscillator, monitorId);
         const cleanup = oscillator.onended;
         oscillator.onended = (event) => { oscillators.current.delete(oscillator); cleanup?.call(oscillator, event); };
       }
@@ -108,11 +116,12 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     if (!force && (!current.soundEnabled || !unlocked.current)) return false;
     const profile = resolveMonitorAudio(current, message, monitor);
     if (profile.sound === 'silent') return false;
-    if (profile.sound === 'chime' || profile.sound === 'dingdong') return chime(profile.sound, profile.volume, expiresAt);
+    if (profile.sound === 'chime' || profile.sound === 'dingdong') return chime(profile.sound, profile.volume, expiresAt, monitor?.id);
     if (expiresAt !== undefined && Date.now() >= expiresAt) return false;
     const epoch = audioEpoch.current;
     speechRef.current ??= new SpeechNotifier();
     return speechRef.current.say(profile.text, {
+      monitorId: monitor?.id,
       expiresAt,
       volume: profile.volume,
       rate: current.speechRate,
@@ -135,6 +144,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
 
   const preview = useCallback(async (monitor?: Monitor) => {
     stop();
+    previewMonitor.current = monitor?.id;
     setTesting(true);
     const message = monitor ? `${monitor.name} 알림입니다.` : settingsRef.current.huntMode === 'mana'
       ? '알림 음성을 확인합니다. 마나 소모가 멈추면 알려드릴게요.'

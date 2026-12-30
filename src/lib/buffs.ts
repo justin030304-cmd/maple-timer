@@ -90,9 +90,10 @@ function identityScore(frame:PixelFrame,templates:PixelFrame,tile:number,x:numbe
 const capPoints:{x:number;y:number}[]=[]
 for(let y=2;y<10;y+=3)for(let x=3;x<29;x+=3)capPoints.push({x,y})
 
-/** Precompute pixel tests and zero-mean, unit-length cap templates once per
- * search. Only the frame's contrast then needs normalizing at each location. */
-function prepareSearch(frame:PixelFrame,templates:PixelFrame,tile:number){
+/** Both targets share a brightness map, neutral mask and rim proposals.
+ * The low two bits of each color byte represent the two cap palettes. */
+function prepareSearch(frame:PixelFrame,targets:BuffTarget[]){
+  const potion=targets.includes('potion'),union=targets.includes('union-wealth')
   const brightness=new Uint16Array(frame.width*frame.height)
   const neutral=new Uint8Array(brightness.length)
   const color=new Uint8Array(brightness.length)
@@ -100,15 +101,18 @@ function prepareSearch(frame:PixelFrame,templates:PixelFrame,tile:number){
     const i=pixel*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2]
     brightness[pixel]=r+2*g+b
     neutral[pixel]=Number(neutralPixel(r,g,b))
-    color[pixel]=Number(capColor(tile,r,g,b))
+    color[pixel]=Number(potion&&capColor(0,r,g,b)) | (Number(union&&capColor(1,r,g,b))<<1)
   }
-  const patches=positiveTiles(tile).filter(index=>(index+1)*32<=templates.width).map(index=>{
+  return {brightness,neutral,color}
+}
+
+function preparePatches(templates:PixelFrame,tile:number){
+  return positiveTiles(tile).filter(index=>(index+1)*32<=templates.width).map(index=>{
     const samples=capPoints.map(({x,y})=>luma(templates.data,(y*templates.width+index*32+x)*4))
     const mean=samples.reduce((a,b)=>a+b,0)/samples.length
     const norm=Math.sqrt(samples.reduce((sum,value)=>sum+(value-mean)**2,0))
     return {index,weights:Float32Array.from(samples,v=>(v-mean)/(norm||1))}
   })
-  return {brightness,neutral,color,patches}
 }
 
 // Try native size first. On small resized icons even a one-pixel gap in
@@ -163,11 +167,13 @@ function possibleBuffRims(frame:PixelFrame,brightness:Uint16Array){
  * as live tracking. The timer itself never contributes to the search. */
 export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTarget[]=['potion','union-wealth'],framedOnly=false):BuffMatch[]{
   const result:BuffMatch[]=[]
+  if(!targets.length)return result
+  const {brightness,neutral,color}=prepareSearch(frame,targets)
+  const rims=framedOnly?possibleBuffRims(frame,brightness):null
   for(const target of ['potion','union-wealth'] as const){
     if(!targets.includes(target))continue
     const tile=target==='potion'?0:1
-    const {brightness,neutral,color,patches}=prepareSearch(frame,templates,tile)
-    const rims=framedOnly?possibleBuffRims(frame,brightness):null
+    const patches=preparePatches(templates,tile)
     const {xs,ys,minimum}=capPalette[tile]
     const values=new Float32Array(capPoints.length)
     let best:BuffMatch|null=null
@@ -189,7 +195,7 @@ export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTar
         const start=y*frame.width+x
         if(neutral[start+nw]+neutral[start+ne]+neutral[start+sw]+neutral[start+se]<2)continue
         let colored=0
-        for(let i=0;i<palette.length&&colored<minimum;i++)colored+=color[start+palette[i]]
+        for(let i=0;i<palette.length&&colored<minimum;i++)colored+=(color[start+palette[i]]>>tile)&1
         if(colored<minimum)continue
         let total=0,squares=0
         for(let i=0;i<cap.length;i++){

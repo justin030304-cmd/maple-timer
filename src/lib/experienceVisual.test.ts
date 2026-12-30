@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { experienceGlyphs, experienceGlyphsChanged, glyphDifference, locateExperienceRegion } from './experienceVisual'
+import { experienceSearchArea, experienceGlyphs, experienceGlyphsChanged, glyphDifference, locateExperienceRegion } from './experienceVisual'
 import type { PixelFrame } from './analysis'
 function digits(background = [90, 160, 10]): PixelFrame {
   const width = 120, height = 20, data = new Uint8ClampedArray(width * height * 4)
@@ -49,6 +49,19 @@ describe('experience bar click selection', () => {
     for (let x = 260; x < 380; x += 8) for (let y = 180; y < 189; y++) for (let dx = 0; dx < 3; dx++) data.set([240, 240, 240, 255], (y * width + x + dx) * 4)
     return { width, height, data }
   }
+  it('keeps the exact full-frame coordinates when searching a cropped band', () => {
+    for (const hint of [undefined, 178 / 360]) {
+      const frame = floatingBar()
+      const { width, height, data } = frame
+      if (hint === undefined) data.copyWithin(300 * width * 4, 170 * width * 4, 200 * width * 4)
+      const area = experienceSearchArea(frame, hint)
+      const crop = { ...area, data: data.slice(area.y * width * 4, (area.y + area.height) * width * 4) }
+      expect(area.height).toBeLessThan(height * .25)
+      const full = locateExperienceRegion(frame, hint)
+      expect(full).not.toBeNull()
+      expect(locateExperienceRegion(crop, hint, area.y, height)).toEqual(full)
+    }
+  })
   it('finds a floating bar near the clicked line rather than assuming screen bottom', () => {
     const sample = floatingBar()
     expect(locateExperienceRegion(sample)).toBeNull()

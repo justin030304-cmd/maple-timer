@@ -20,6 +20,7 @@ export function useCountdownDetection({stream,videoRef,monitor,onAlert}:{stream:
     let disposed=false,timer:ReturnType<typeof setTimeout>,timeout:ReturnType<typeof setTimeout>
     let worker:Worker|undefined,cached:CountdownBox|null=null
     let width=0,height=0,misses=0,unreadable=0
+    let displayed: CountdownObservation | undefined
     const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true})!
     const retry=(message:string)=>{
       if(disposed)return
@@ -28,6 +29,7 @@ export function useCountdownDetection({stream,videoRef,monitor,onAlert}:{stream:
       worker=undefined
       cached=null
       session.current.clock={...session.current.clock,valid:false,pendingEnd:null,confirmations:0}
+      displayed = undefined
       setObservation({valid:false,expiresAt:null,lastReadAt:null,seconds:null,roi:null,detail:message,error:message})
       timer=setTimeout(sample,1000)
     }
@@ -75,7 +77,14 @@ export function useCountdownDetection({stream,videoRef,monitor,onAlert}:{stream:
             x:(area.x+reading.roi.x*area.width)/width,y:(area.y+reading.roi.y*area.height)/height,
             width:reading.roi.width*area.width/width,height:reading.roi.height*area.height/height,
           })
-          setObservation({valid:clock.valid,expiresAt:clock.expiresAt,lastReadAt:clock.lastReadAt,seconds,roi,detail})
+          // Alarm scheduling uses the live clock above. Skip publishing an
+          // identical display when the same box or empty area is read again.
+          if (!displayed || displayed.valid !== clock.valid || displayed.expiresAt !== clock.expiresAt
+            || displayed.detail !== detail || displayed.seconds !== seconds || displayed.roi?.x !== roi?.x || displayed.roi?.y !== roi?.y
+            || displayed.roi?.width !== roi?.width || displayed.roi?.height !== roi?.height) {
+            displayed = { valid: clock.valid, expiresAt: clock.expiresAt, lastReadAt: clock.lastReadAt, seconds, roi, detail }
+            setObservation(displayed)
+          }
           timer=setTimeout(sample,cached||misses===1?300:1000)
         }
         active.postMessage({frame,cached:local},[frame.data.buffer])

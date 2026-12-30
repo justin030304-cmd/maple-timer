@@ -5,7 +5,7 @@ import type { Monitor, ROI } from '../types'
 import { normalizeROI, roiToPixels } from '../lib/roi'
 import { isManaBarSize, readManaEdge } from '../lib/mana'
 import { captureArea } from '../lib/searchFrame'
-import { locateExperienceRegion } from '../lib/experienceVisual'
+import { captureExperienceRegion } from '../lib/experienceVisual'
 import './RegionSelector.css'
 
 const clamp = (n: number, min = 0, max = 1) => Math.max(min, Math.min(max, n))
@@ -113,11 +113,9 @@ export default function RegionSelector({ stream, monitor, mana, onApply, onClose
     if (corner && draft) { kind = 'resize'; anchor = { x: corner.includes('l') ? draft.x + draft.width : draft.x, y: corner.includes('t') ? draft.y + draft.height : draft.y } }
     if (mode === 'bar' && !corner) {
       const source = video.current!, canvas = document.createElement('canvas')
-      canvas.width = source.videoWidth; canvas.height = source.videoHeight
       const context = canvas.getContext('2d')!
       try {
-        context.drawImage(source, 0, 0)
-        const found = locateExperienceRegion(context.getImageData(0, 0, canvas.width, canvas.height), p.y)
+        const found = captureExperienceRegion(context, source, p.y)
         if (found) { setDraft(found); setError('') }
         else setError('이 위치에서 경험치 숫자를 찾지 못했습니다. 바 윗선을 다시 클릭하거나 직접 그리기를 사용해 주세요.')
       } catch { setError('공유 화면을 읽지 못했습니다. 화면 공유 상태를 확인해 주세요.') }

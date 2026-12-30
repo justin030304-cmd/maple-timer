@@ -112,6 +112,21 @@ describe('speech notification lifecycle', () => {
     expect(controller.cancel).not.toHaveBeenCalled()
   })
 
+  it('cancels only the edited module and keeps other playback and queue order', () => {
+    const { notifier, spoken, controller } = setup()
+    notifier.say('룬', { ...options, monitorId: 'rune' })
+    notifier.say('사냥', { ...options, monitorId: 'exp' })
+    notifier.say('부스터', { ...options, monitorId: 'booster' })
+    notifier.say('비약', { ...options, monitorId: 'potion' })
+    notifier.stop('exp')
+    expect(controller.cancel).not.toHaveBeenCalled()
+    notifier.stop('rune')
+    expect(controller.cancel).toHaveBeenCalledTimes(1)
+    expect(spoken.map(item => item.text)).toEqual(['룬', '부스터'])
+    end(spoken[1])
+    expect(spoken.map(item => item.text)).toEqual(['룬', '부스터', '비약'])
+  })
+
   it('skips an expired booster in the queue and continues with the next alert', () => {
     const { notifier, spoken, controller } = setup()
     notifier.say('룬 알림', options)

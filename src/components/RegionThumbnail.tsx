@@ -10,7 +10,9 @@ export default function RegionThumbnail({ videoRef, roi, label }: { videoRef: Re
       if (!source || !target || source.readyState < 2) return
       const width = Math.max(1, roi.width * source.videoWidth), height = Math.max(1, roi.height * source.videoHeight)
       const scale = Math.min(2, 1000 / width, 120 / height)
-      target.width = Math.max(1, Math.round(width * scale)); target.height = Math.max(1, Math.round(height * scale))
+      const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale))
+      if (target.width !== w) target.width = w
+      if (target.height !== h) target.height = h
       target.getContext('2d')?.drawImage(source, roi.x * source.videoWidth, roi.y * source.videoHeight, width, height, 0, 0, target.width, target.height)
     }
     draw(); const timer = window.setInterval(draw, 700)
