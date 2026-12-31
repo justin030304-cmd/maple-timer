@@ -1,4 +1,5 @@
 import type { Monitor, MonitorRuntime } from '../types'
+import type { HuntBuffState } from './buffTracker'
 import { manaRuntime } from './mana'
 import type { ManaState } from './mana'
 
@@ -25,6 +26,7 @@ export interface ExpObservation {
 
 export interface TimerOptions {
   expIdleSec: number
+  huntBuff?: HuntBuffState
   hasSource?: boolean
   exp?: ExpObservation
   mana?: ManaState
@@ -58,6 +60,11 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
     return {...base,remainingSec,lastEventAt:buff.expiresAt,status:remainingSec<=0?'expired':remainingSec<=monitor.warnBeforeSec?'warning':'running',detail:buff.detail}
   }
   if (monitor.kind !== 'exp') return { ...base, status: 'no-sample', detail: '실제 인식용 샘플이 없습니다 · 자동 감지 준비 중' }
+  if (options.huntBuff === 'waiting' || options.huntBuff === 'checking') {
+    return { ...base, lastEventAt: null, status: 'waiting', detail: options.huntBuff === 'checking'
+      ? '버프 아이콘을 다시 확인하는 동안 알림을 보류합니다.'
+      : '비약이나 유니온의 부가 감지되면 감시를 시작합니다.' }
+  }
   if (options.mana) return manaRuntime(options.mana, nowMs, options.expIdleSec)
 
   const exp = options.exp

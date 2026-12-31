@@ -41,6 +41,7 @@ export interface Settings {
   voiceURI: string
   speechRate: number
   huntMode: 'exp' | 'mana'
+  huntRequiresBuff: boolean
   manaRoi: ROI | null
   expDetectionMode: 'visual' | 'ocr'
   expIdleSec: number

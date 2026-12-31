@@ -11,6 +11,7 @@ export interface BuffObservation {
   score: number | null
   number: number | null
   candidate: BuffMatch | null
+  lastSeenAt?: number
   roi?: ROI
   time?: BuffTimeReading | null
   loading?: boolean
@@ -19,6 +20,22 @@ export interface BuffObservation {
 
 export function waitingBuff(clock: BuffClock, detail: string): BuffObservation {
   return { clock, detail, score: null, number: null, candidate: null }
+}
+
+export const HUNT_BUFF_GRACE_MS = 3000
+export type HuntBuffState = 'active' | 'checking' | 'waiting'
+
+/** A confirmed icon counts even when the label is in minutes. During a brief
+ * loss keep the activity baseline but never send an alert on a missing icon. */
+export function huntBuffState(observations: Record<string, BuffObservation>, now: number): HuntBuffState {
+  let state: HuntBuffState = 'waiting'
+  for (const { candidate, lastSeenAt, clock } of Object.values(observations)) {
+    if (lastSeenAt === undefined || now < lastSeenAt || now - lastSeenAt >= HUNT_BUFF_GRACE_MS) continue
+    if (clock.valid && clock.expiresAt !== null && now >= clock.expiresAt) continue
+    if (candidate) return 'active'
+    state = 'checking'
+  }
+  return state
 }
 
 interface TrackerOptions {
@@ -34,7 +51,7 @@ interface TrackerOptions {
 /** Each icon owns its sampling timer, position and identity. Only the expensive
  * initial / lost-icon search and grouped alert delivery are shared. */
 export function startBuffTracker(options: TrackerOptions) {
-  const { video, target, templates, search, publish } = options
+  const { video, target, templates, search } = options
   const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
   let { previous, warnBeforeSec } = options
   let disposed = false
@@ -44,6 +61,14 @@ export function startBuffTracker(options: TrackerOptions) {
   let ending: { expiresAt: number; fadedFrames: number } | undefined
   let resolution = ''
   let localMisses = 0, searchMisses = 0
+  let lastSeenAt: number | undefined
+
+  function publish(reading: BuffObservation, ended = false) {
+    // lastReadAt also advances on misses. Only a confirmed icon renews presence.
+    if (ended || reading.number === 0) lastSeenAt = undefined
+    else if (reading.candidate) lastSeenAt = reading.clock.lastReadAt ?? undefined
+    options.publish({ ...reading, lastSeenAt }, ended)
+  }
 
   function schedule(delay: number) {
     timer = setTimeout(() => { timer = undefined; void sample() }, delay)

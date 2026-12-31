@@ -997,6 +997,105 @@ async function drawMana(page: Page, fill: number) {
   }, fill)
 }
 
+// Compose the captured minute-label icons with the test's live EXP or MP row.
+async function showHuntBuffs(page: Page, icons: 'potion' | 'union' | 'both' | 'none') {
+  await page.evaluate(async icons => {
+    const image = new Image()
+    image.src = '/tests/fixtures/buff-minute-strip.png'
+    await image.decode()
+    const { canvas, track } = window.__capture!
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#111111'
+    ctx.fillRect(760, 0, 500, 160)
+    if (icons === 'potion' || icons === 'both') ctx.drawImage(image, 282, 110, 40, 40, 1042, 110, 40, 40)
+    if (icons === 'union' || icons === 'both') ctx.drawImage(image, 442, 110, 40, 40, 1202, 110, 40, 40)
+    track.requestFrame?.()
+  }, icons)
+}
+
+test('MP hunting waits for either buff, even with both expiry alerts off, and rearms after loss', async ({ page }) => {
+  test.setTimeout(55_000)
+  await setupMana(page, true)
+  const option = page.getByRole('switch', { name: '버프 활성화 중에만 알림' })
+  const row = card(page, '마나 소모')
+  const status = row.locator('.tiny-status')
+  const alerts = () => page.evaluate(() => window.__spoken!.map(alert => alert.text))
+  await expect(option).not.toBeChecked()
+  await option.click()
+  await page.reload()
+  await expect(option).toBeChecked()
+  await beginCapture(page)
+  await keepExperienceLive(page)
+  await page.evaluate(() => {
+    const ctx = window.__capture!.canvas.getContext('2d')!
+    ctx.fillStyle = '#289af8'
+    ctx.fillRect(320, 540, 210, 24)
+  })
+  await expect(status).toHaveText('버프 대기 중')
+  await page.waitForTimeout(5300)
+  expect(await alerts()).toEqual([])
+  await showHuntBuffs(page, 'potion')
+  await expect(status).toHaveText('MP 감시 중', { timeout: 10000 })
+  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+  await expect(page.locator('.kind-buff .timer-digits')).toHaveText(['OFF', 'OFF'])
+  await expect.poll(alerts, { timeout: 8000 }).toEqual([manaMessage])
+  await showHuntBuffs(page, 'none')
+  await expect(status).toHaveText('버프 대기 중')
+  await expect(row.locator('.timer-digits')).toHaveText('--:--')
+  await showHuntBuffs(page, 'union')
+  await expect(status).toHaveText('MP 감시 중', { timeout: 10000 })
+  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+  expect(await alerts()).toEqual([manaMessage])
+  await expect.poll(alerts, { timeout: 8000 }).toEqual([manaMessage, manaMessage])
+  await page.getByRole('button', { name: '공유 종료' }).click()
+  await beginCapture(page)
+  await expect(status).toHaveText('버프 대기 중')
+})
+
+test('EXP hunting keeps the remaining buff, suppresses expiry on loss and can turn the condition off', async ({ page }) => {
+  test.setTimeout(45_000)
+  await mockCapture(page)
+  await mockSpeech(page)
+  await page.addInitScript(({ key, defaults }) => {
+    if (localStorage.getItem(key)) return
+    localStorage.setItem(key, JSON.stringify({ version: 1, settings: {
+      ...defaults, huntRequiresBuff: true, expIdleSec: 5,
+      monitors: defaults.monitors.map(m => ({ ...m, enabled: m.kind === 'exp' || m.kind === 'buff',
+        audio: { sound: 'speech', volume: 1, voiceURI: '', speechText: '' },
+        roi: m.kind === 'exp' ? { x: .1, y: .17, width: 370 / 1280, height: 26 / 720 } : null,
+      })),
+    } }))
+  }, { key: SETTINGS_KEY, defaults: DEFAULT_SETTINGS })
+  await page.goto('/')
+  await beginCapture(page)
+  await keepExperienceLive(page)
+  await page.evaluate(async () => {
+    const image = new Image()
+    image.src = '/tests/fixtures/experience-single-digit.png'
+    await image.decode()
+    window.__capture!.canvas.getContext('2d')!.drawImage(image, 0, 0, 370, 26, 128, 122.4, 370, 26)
+  })
+  const row = card(page, '경험치 변화')
+  const status = row.locator('.tiny-status')
+  await showHuntBuffs(page, 'both')
+  await expect(page.locator('.kind-buff .tiny-status')).toHaveText(['아이콘 감지됨', '아이콘 감지됨'], { timeout: 10000 })
+  await expect(status).toHaveText('숫자 감시 중')
+  await showHuntBuffs(page, 'union')
+  await expect(row.locator('.timer-digits')).toHaveText('00:02')
+  await expect(status).toHaveText('숫자 감시 중')
+  await showHuntBuffs(page, 'none')
+  await expect(status).toHaveText('버프 재확인 중')
+  await expect(status).toHaveText('버프 대기 중')
+  await expect(experienceLog(page)).toHaveCount(0)
+  expect(await page.evaluate(() => window.__spoken)).toEqual([])
+  const option = page.getByRole('switch', { name: '버프 활성화 중에만 알림' })
+  await option.click()
+  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+  await expect(experienceLog(page)).toHaveCount(1, { timeout: 8000 })
+  await page.reload()
+  await expect(option).not.toBeChecked()
+})
+
 test('MP mode uses a manually drawn gauge and remembers it independently from the EXP region', async ({ page }) => {
   await setupMana(page, false)
   const modes = page.getByRole('group', { name: '사냥 멈춤 감지 방식' })

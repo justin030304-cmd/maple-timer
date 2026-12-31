@@ -9,7 +9,8 @@ import type { BuffObservation } from '../lib/buffTracker'
 import templateURL from '../assets/buff-targets.png'
 
 type Target = Monitor & { buffTarget: BuffTarget }
-const enabledTargets = (monitors: Monitor[]) => monitors.filter((m): m is Target => !!m.buffTarget && m.enabled)
+const buffTargets = (monitors: Monitor[], watchForHunt = false) =>
+  monitors.filter((m): m is Target => !!m.buffTarget && (m.enabled || watchForHunt))
 
 async function loadTemplates() {
   const img = new Image()
@@ -45,16 +46,17 @@ interface Options {
   stream: MediaStream | null
   videoRef: RefObject<HTMLVideoElement | null>
   monitors: Monitor[]
+  watchForHunt: boolean
   onAlert: (monitors: Monitor[], endedId?: string) => void
 }
 
-export function useBuffDetection({ stream, videoRef, monitors, onAlert }: Options) {
+export function useBuffDetection({ stream, videoRef, monitors, watchForHunt, onAlert }: Options) {
   const [observations, setObservations] = useState<Record<string, BuffObservation>>({})
-  const latest = useRef({ monitors, onAlert })
-  latest.current = { monitors, onAlert }
+  const latest = useRef({ monitors, watchForHunt, onAlert })
+  latest.current = { monitors, watchForHunt, onAlert }
   const session = useRef<ReturnType<typeof newSession> | null>(null)
   const sync = useRef<(() => void) | null>(null)
-  const enabled = enabledTargets(monitors).length > 0
+  const enabled = buffTargets(monitors, watchForHunt).length > 0
 
   useEffect(() => {
     setObservations({})
@@ -77,7 +79,9 @@ export function useBuffDetection({ stream, videoRef, monitors, onAlert }: Option
       }
       if (!clock.valid) return
       const now = Date.now()
-      const targets = enabledTargets(latest.current.monitors)
+      // Hunting can observe both icons without enabling either expiry alert.
+      const targets = buffTargets(latest.current.monitors)
+      if (!targets.some(m => m.id === id)) return
       const eligible = targets.flatMap(m => {
         const c = clocks.get(m.id)
         if (!c?.valid || c.expiresAt === null || c.lastReadAt === null || now - c.lastReadAt >= 4000) return []
@@ -89,14 +93,15 @@ export function useBuffDetection({ stream, videoRef, monitors, onAlert }: Option
       }
     }
 
-    const initial = enabledTargets(latest.current.monitors)
+    const tracked = () => buffTargets(latest.current.monitors, latest.current.watchForHunt)
+    const initial = tracked()
     setObservations(Object.fromEntries(initial.map(m => [m.id, { ...waitingBuff(emptyBuffClock(), '버프 인식 모델 준비 중'), loading: true }])))
     void loadTemplates().then(templates => {
       if (disposed) return
       shared = createBuffSearch(templates)
       const { search } = shared
       sync.current = () => {
-        const targets = enabledTargets(latest.current.monitors)
+        const targets = tracked()
         for (const [id, tracker] of trackers) {
           if (targets.some(m => m.id === id)) continue
           tracker.stop()
@@ -124,7 +129,7 @@ export function useBuffDetection({ stream, videoRef, monitors, onAlert }: Option
       sync.current()
     }).catch(error => {
       if (disposed) return
-      setObservations(Object.fromEntries(enabledTargets(latest.current.monitors).map(m => [m.id, {
+      setObservations(Object.fromEntries(tracked().map(m => [m.id, {
         ...waitingBuff(emptyBuffClock(), '버프 인식 모델을 시작하지 못했습니다'),
         error: error instanceof Error ? error.message : '버프 인식 초기화 실패',
       }])))
@@ -139,6 +144,6 @@ export function useBuffDetection({ stream, videoRef, monitors, onAlert }: Option
 
   // Changing a threshold or toggling one target must not discard the other
   // target's readings, timer or pending search.
-  useEffect(() => { sync.current?.() }, [monitors])
-  return observations
+  useEffect(() => { sync.current?.() }, [monitors, watchForHunt])
+  return session.current?.source === stream ? observations : {}
 }

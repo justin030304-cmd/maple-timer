@@ -1,5 +1,6 @@
 import { useCountdownDetection } from './hooks/useCountdownDetection';
 import { useBuffDetection } from './hooks/useBuffDetection';
+import { huntBuffState } from './lib/buffTracker';
 import { BUFF_ALERT_WINDOW_MS, BUFF_NAMES } from './lib/buffs';
 import { readMonitorAudio } from './lib/monitorAudio';
 import RegionThumbnail from './components/RegionThumbnail';
@@ -159,9 +160,6 @@ export default function App() {
     stream, videoRef, monitor: runeMonitor, settings: settings.runeDetection, onDetected: onRuneDetected,
   });
 
-  const experience = useExperienceDetection({ stream: manaMode ? null : stream, videoRef, monitor: expMonitor, mode: settings.expDetectionMode, expanded: expandedId === expMonitor?.id });
-  const mana = useManaDetection(manaMode && expMonitor?.enabled ? stream : null, videoRef, settings.manaRoi, settings.expIdleSec);
-
   const onBuffAlert = useCallback((group: Monitor[], endedId?: string) => {
     const ended = group.find(m => m.id === endedId);
     const upcoming = group.filter(m => m.id !== endedId);
@@ -173,7 +171,19 @@ export default function App() {
     const audible = group.find(m => readMonitorAudio(m.audio, 'buff').sound !== 'silent' && readMonitorAudio(m.audio, 'buff').volume > 0);
     if (audible) void speakAlert(message, audible);
   }, [log, notify, speakAlert]);
-  const buffObservations = useBuffDetection({ stream, videoRef, monitors: settings.monitors, onAlert: onBuffAlert });
+  const watchForHunt = settings.huntRequiresBuff && !!expMonitor?.enabled;
+  const buffObservations = useBuffDetection({ stream, videoRef, monitors: settings.monitors, watchForHunt, onAlert: onBuffAlert });
+  const now = Date.now();
+  const huntBuff = stream && watchForHunt ? huntBuffState(buffObservations, now) : 'active';
+  // A short miss keeps the same idle period. A full loss disconnects only
+  // the hunting detectors so a returning buff starts with fresh samples.
+  const huntStream = huntBuff === 'waiting' ? null : stream;
+  const experience = useExperienceDetection({ stream: manaMode ? null : huntStream, videoRef, monitor: expMonitor, mode: settings.expDetectionMode, expanded: expandedId === expMonitor?.id });
+  const mana = useManaDetection(manaMode && expMonitor?.enabled ? huntStream : null, videoRef, settings.manaRoi, settings.expIdleSec);
+  const huntPaused = huntBuff !== 'active';
+  useEffect(() => {
+    if (huntPaused && expMonitor?.id) stopAudio(expMonitor.id);
+  }, [huntPaused, expMonitor?.id, stopAudio]);
   const onCountdownAlert = useCallback((monitor: Monitor, expiresAt: number) => {
     const message = monitor.warnBeforeSec === 0 ? '부스터가 종료되었습니다.' : `부스터가 ${monitor.warnBeforeSec}초 후 종료됩니다.`;
     log(message, 'warning'); notify(message); void speakAlert(message, monitor, monitor.warnBeforeSec > 0 ? expiresAt : undefined);
@@ -188,8 +198,7 @@ export default function App() {
 
   // Read the current time on detector updates. A slow or paused detector
   // still needs a display refresh for deadlines and stale-frame warnings.
-  const now = Date.now();
-  const needsClock = !!stream && (countdown?.valid || !!experience.observation || mana.lastReadAt !== null
+  const needsClock = !!stream && (huntBuff === 'checking' || countdown?.valid || !!experience.observation || mana.lastReadAt !== null
     || Object.values(buffObservations).some(reading => reading.clock.valid || reading.candidate));
   useEffect(() => {
     if (!needsClock) return;
@@ -198,6 +207,7 @@ export default function App() {
   });
   const runtimes = Object.fromEntries(monitors.map((monitor) => [monitor.id, timerRuntime(monitor, monitor.kind === 'rune' ? runeEvent : null, now, {
     expIdleSec: settings.expIdleSec,
+    huntBuff,
     hasSource: !!stream,
     exp: monitor.kind === 'exp' && !manaMode ? experience.observation : undefined,
     mana: monitor.kind === 'exp' && manaMode ? mana : undefined,
@@ -210,7 +220,7 @@ export default function App() {
     notify(text);
     void speakAlert(text, monitor);
   }, [log, notify, speakAlert]);
-  useHuntAlert(stream, expMonitor, expMonitor && runtimes[expMonitor.id], manaMode, settings.expIdleSec, onHuntAlert);
+  useHuntAlert(huntStream, expMonitor, expMonitor && runtimes[expMonitor.id], manaMode, settings.expIdleSec, onHuntAlert);
 
   const editableMonitors = useMemo(() => monitors.filter(m => m.kind === 'rune' || m.kind === 'exp'), [monitors]);
   const onVideoReady = useCallback((video: HTMLVideoElement | null) => { videoRef.current = video; }, []);
@@ -224,12 +234,14 @@ export default function App() {
     const audio = readMonitorAudio(monitor.audio, monitor.kind);
     const isRune = monitor.kind === 'rune';
     const isMana = monitor.kind === 'exp' && manaMode;
+    const waitingForBuff = monitor.kind === 'exp' && !!monitor.roi && huntPaused;
     const automatic = monitor.kind === 'countdown' || !!monitor.buffTarget;
-    const thumbnail = monitor.buffTarget ? buffObservations[monitor.id]?.roi : isRune ? monitor.roi : null;
+    const thumbnail = monitor.buffTarget && monitor.enabled ? buffObservations[monitor.id]?.roi : isRune ? monitor.roi : null;
     const activeTimer = ['running', 'warning', 'expired'].includes(runtime.status);
     const detected = runtime.status === 'detected';
     const watching = runtime.status === 'watching';
     const statusLabel = !monitor.enabled ? '비활성화'
+      : waitingForBuff ? huntBuff === 'checking' ? '버프 재확인 중' : '버프 대기 중'
       : detected ? '룬 후보 감지' : watching ? monitor.buffTarget ? '아이콘 감지됨' : '아이콘 감시 중'
       : runtime.status === 'running' ? monitor.buffTarget || monitor.kind === 'countdown' ? '종료 추적 중' : isMana ? 'MP 감시 중' : '숫자 감시 중'
       : runtime.status === 'warning' ? '종료 임박' : runtime.status === 'expired' ? '알림 발생'
@@ -261,7 +273,8 @@ export default function App() {
         {stream && thumbnail && <RegionThumbnail videoRef={videoRef} roi={thumbnail} label={`${monitor.name} 감시 영역 미리보기`} />}
       </div>
       {stream && monitor.roi && monitor.kind === 'exp' && monitor.enabled && <div className="monitor-crop wide-crop"><RegionThumbnail videoRef={videoRef} roi={monitor.roi} label={`${monitor.name} 감시 영역 미리보기`} /></div>}
-      {isMana && monitor.enabled && <div className="experience-reading">
+      {waitingForBuff && <div className="experience-reading"><p>{runtime.detail}</p></div>}
+      {isMana && monitor.enabled && !waitingForBuff && <div className="experience-reading">
         {runtime.status === 'error' ? <p role="status" className="experience-error">{runtime.detail}</p>
           : !monitor.roi ? <p>화면 공유 후 파란 MP 바 한 줄을 양 끝까지 직접 지정해 주세요.</p>
           : <>
@@ -270,7 +283,7 @@ export default function App() {
             <p>{runtime.detail}</p>
           </>}
       </div>}
-      {monitor.kind === 'exp' && !isMana && <div className="experience-reading">
+      {monitor.kind === 'exp' && !isMana && !waitingForBuff && <div className="experience-reading">
         <span>{settings.expDetectionMode === 'visual' ? '숫자 모양 변화 감시' : experience.observation?.valid ? '현재 경험치' : '마지막 확인 경험치'}</span>
         <strong data-testid="experience-value">{settings.expDetectionMode === 'visual' ? experience.observation?.valid ? '숫자 영역 확인됨' : '--' : experience.value?.display ?? '--'}</strong>
         {experience.observation?.loading && <p>숫자 인식 모델 준비 중입니다. 처음 사용할 때는 잠시 걸릴 수 있어요.</p>}
@@ -319,7 +332,7 @@ export default function App() {
           }} /></label>}
           {monitor.kind !== 'exp' && <label>미리 알림 (초)<input type="number" min={0} max={monitor.buffTarget ? 59 : monitor.durationSec} value={monitor.warnBeforeSec} onChange={(event) => updateMonitor(monitor.id, { warnBeforeSec: Math.max(0, Math.min(monitor.buffTarget ? 59 : monitor.durationSec, Number(event.target.value))) })} /></label>}
         </div>}
-        {!isMana && (monitor.kind !== 'countdown' || runtime.detail !== countdown?.detail) && <p>{runtime.detail}</p>}
+        {!isMana && !waitingForBuff && (monitor.kind !== 'countdown' || runtime.detail !== countdown?.detail) && <p>{runtime.detail}</p>}
         {isMana && <div className="experience-settings">
           <p>스킬을 쓴 뒤 ‘마지막 MP 소모’ 시각이 바뀌는지 확인하세요. MP 바가 줄면 시간을 다시 세고, 물약이나 자연 회복으로 늘면 타이머를 유지합니다.</p>
           <p>HP 바는 제외하고 MP 바의 빈 부분까지 선택하세요. 소모량이 작아 길이가 달라지지 않거나 바로 회복되면 소모를 놓칠 수 있습니다.</p>
@@ -386,6 +399,14 @@ export default function App() {
                 </div>}
               </div>
               {monitors.filter(monitor => monitor.kind === kind).map(renderMonitor)}
+              {kind === 'exp' && <div className="hunt-buff-option">
+                <label>
+                  <Toggle checked={settings.huntRequiresBuff} label="버프 활성화 중에만 알림"
+                    onChange={() => setSettings(current => ({ ...current, huntRequiresBuff: !current.huntRequiresBuff }))} />
+                  버프 활성화 중에만 알림
+                </label>
+                <span>켜면 비약이나 유니온의 부가 감지될 때만 사냥 멈춤을 알립니다.</span>
+              </div>}
             </section>;
           })}</aside>
         </div>

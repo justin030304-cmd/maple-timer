@@ -5,12 +5,47 @@ import { normalizeROI, roiFromPoints, roiToPixels } from './roi'
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, SETTINGS_KEY } from './settings'
 import type { Monitor } from '../types'
 import type { ExpObservation, TimerOptions } from './engine'
+import { huntBuffState, waitingBuff } from './buffTracker'
+import { emptyBuffClock } from './buffs'
+import type { BuffTarget } from './buffs'
 
 const monitor: Monitor = { id: 'test', name: '테스트', kind: 'buff', enabled: true, roi: { x: 0.125, y: 0.125, width: 0.25, height: 0.25 }, durationSec: 120, warnBeforeSec: 10 }
 const options: TimerOptions = { expIdleSec: 30, hasSource: true }
 const expMonitor: Monitor = { ...monitor, kind: 'exp' }
 const observation = (patch: Partial<ExpObservation> = {}): ExpObservation => ({ value: '123456', lastChangedAt: 1000, lastReadAt: 1000, valid: true, ...patch })
 const expOptions = (now: number, patch: Partial<ExpObservation> = {}): TimerOptions => ({ ...options, exp: observation({ lastReadAt: now, ...patch }) })
+
+describe('buff condition for hunting inactivity', () => {
+  const icon = (target: BuffTarget) => ({
+    ...waitingBuff(emptyBuffClock(), '분 단위 표시 확인'), lastSeenAt: 1000,
+    candidate: { target, x: 30, y: 12, size: 32, score: .95 },
+  })
+  const potion = icon('potion'), union = icon('union-wealth')
+  const lost = { ...potion, candidate: null }
+
+  it('accepts either confirmed minute icon without requiring a countdown', () => {
+    expect(huntBuffState({}, 1000)).toBe('waiting')
+    expect(huntBuffState({ potion: waitingBuff(emptyBuffClock(), '후보') }, 1000)).toBe('waiting')
+    expect(huntBuffState({ potion }, 1000)).toBe('active')
+    expect(huntBuffState({ lost, union }, 1200)).toBe('active')
+    expect(huntBuffState({ potion, union: lost }, 1200)).toBe('active')
+  })
+  it('holds briefly on a miss and ignores stale or expired icons', () => {
+    expect(huntBuffState({ lost }, 3999)).toBe('checking')
+    expect(huntBuffState({ lost }, 4000)).toBe('waiting')
+    expect(huntBuffState({ potion }, 4000)).toBe('waiting')
+    const ended = { ...union, clock: { ...union.clock, valid: true, expiresAt: 1500 } }
+    expect(huntBuffState({ ended }, 1500)).toBe('waiting')
+    expect(huntBuffState({ ended, potion }, 1500)).toBe('active')
+  })
+  it.each(['waiting', 'checking'] as const)('blocks both expired sources while %s', huntBuff => {
+    const mana = { edge: 80, pending: null, idleSince: 1000, lastSpentAt: null, lastReadAt: 31000 }
+    for (const source of [expOptions(31000), { ...options, mana }]) {
+      expect(timerRuntime(expMonitor, null, 31000, { ...source, huntBuff })).toMatchObject({ status: 'waiting', lastEventAt: null })
+      expect(timerRuntime(expMonitor, null, 31000, { ...source, huntBuff: 'active' }).status).toBe('expired')
+    }
+  })
+})
 
 describe('experience number OCR inactivity', () => {
   it('counts confirmed numeric value changes without accumulating interval drift', () => {
@@ -130,6 +165,17 @@ function memoryStorage(initial = '') {
 }
 
 describe('persistent settings', () => {
+  it('opts in to buff-only hunting explicitly and persists it across modes', () => {
+    for (const huntRequiresBuff of [undefined, false, 'true', 1]) {
+      const storage = memoryStorage(JSON.stringify({ version: 1, settings: { huntRequiresBuff } }))
+      expect(loadSettings(storage).huntRequiresBuff).toBe(false)
+    }
+    const storage = memoryStorage()
+    saveSettings({ ...DEFAULT_SETTINGS, huntRequiresBuff: true, huntMode: 'mana' }, storage)
+    expect(loadSettings(storage).huntRequiresBuff).toBe(true)
+    saveSettings({ ...loadSettings(storage), huntMode: 'exp' }, storage)
+    expect(loadSettings(storage).huntRequiresBuff).toBe(true)
+  })
   it('fills missing automatic targets and clears only obsolete coordinates', () => {
     const previous = { volume: 0.2, soundEnabled: false, expIdleSec: 45, monitors: [{ ...monitor, id: 'custom-buff', buffTarget: 'potion' as const }, ...DEFAULT_SETTINGS.monitors.filter(item => item.kind !== 'buff')] }
     const storage = memoryStorage(JSON.stringify({ version: 1, settings: previous }))
