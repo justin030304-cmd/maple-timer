@@ -1,7 +1,7 @@
 import { timerRuntime } from './engine'
 import type { Monitor } from '../types'
 import { describe,it,expect } from 'vitest'
-import { advanceBuffClock,emptyBuffClock,clusterBuffAlerts,advanceBuffIdentity } from './buffs'
+import { BUFF_ALERT_WINDOW_MS,advanceBuffClock,emptyBuffClock,clusterBuffAlerts,advanceBuffIdentity } from './buffs'
 const item=(id:string,end=30000,cycle=1)=>({id,name:id,expiresAt:end,cycle,warnBeforeSec:10})
 describe('buff seconds tracking',()=>{
  it('waits for 59 or below and two real second decrements',()=>{
@@ -73,21 +73,34 @@ describe('buff seconds tracking',()=>{
  })
 })
 describe('buff expiry clustering',()=>{
- it('emits one group at 10 seconds before the earliest endpoint, once per cycle',()=>{
+ it('groups expiries exactly 10 seconds apart once, at the earlier warning',()=>{
+  const sent=new Set<string>()
+  const potion=item('potion',30000),union=item('union',40000)
+  expect(clusterBuffAlerts([union,potion],19999,sent)).toHaveLength(0)
+  expect(clusterBuffAlerts([union,potion],20000,sent)).toEqual([[potion,union]])
+  expect(clusterBuffAlerts([union,potion],30000,sent)).toHaveLength(0)
+ })
+ it('keeps both warnings when the gap exceeds 10 seconds by a millisecond',()=>{
   const sent=new Set<string>(),history:{expiresAt:number;warnBeforeSec:number}[]=[]
-  expect(clusterBuffAlerts([item('potion'),item('union',32000)],19999,sent,3000,history)).toHaveLength(0)
-  expect(clusterBuffAlerts([item('potion'),item('union',32000)],20000,sent,3000,history)[0]).toHaveLength(2)
-  expect(clusterBuffAlerts([item('potion'),item('union',32000)],25000,sent,3000,history)).toHaveLength(0)
+  const potion=item('potion',30000),union=item('union',40001)
+  expect(clusterBuffAlerts([potion,union],20000,sent,BUFF_ALERT_WINDOW_MS,history)).toEqual([[potion]])
+  expect(clusterBuffAlerts([potion,union],30001,sent,BUFF_ALERT_WINDOW_MS,history)).toEqual([[union]])
+ })
+ it('respects different advance warning settings even at the same expiry',()=>{
+  const sent=new Set<string>(),history:{expiresAt:number;warnBeforeSec:number}[]=[]
+  const potion=item('potion'),union={...item('union'),warnBeforeSec:5}
+  expect(clusterBuffAlerts([potion,union],20000,sent,BUFF_ALERT_WINDOW_MS,history)).toEqual([[potion]])
+  expect(clusterBuffAlerts([potion,union],25000,sent,BUFF_ALERT_WINDOW_MS,history)).toEqual([[union]])
  })
  it('separates distant endings and avoids transitive over-grouping',()=>{
-  const groups=clusterBuffAlerts([item('a',30000),item('b',32000),item('c',34000)],30000,new Set())
+  const groups=clusterBuffAlerts([item('a',30000),item('b',38000),item('c',46000)],36000,new Set())
   expect(groups.map(g=>g.map(i=>i.id))).toEqual([['a','b'],['c']])
  })
  it('suppresses a late-recovered member near a group that already alerted',()=>{
   const sent=new Set<string>(),history:{expiresAt:number;warnBeforeSec:number}[]=[]
-  expect(clusterBuffAlerts([item('potion')],20000,sent,3000,history)).toHaveLength(1)
-  expect(clusterBuffAlerts([item('union',32000)],23000,sent,3000,history)).toHaveLength(0)
-  expect(clusterBuffAlerts([item('potion',100000,2)],90000,sent,3000,history)).toHaveLength(1)
+  expect(clusterBuffAlerts([item('potion')],20000,sent,BUFF_ALERT_WINDOW_MS,history)).toHaveLength(1)
+  expect(clusterBuffAlerts([item('union',40000)],30000,sent,BUFF_ALERT_WINDOW_MS,history)).toHaveLength(0)
+  expect(clusterBuffAlerts([item('potion',100000,2)],90000,sent,BUFF_ALERT_WINDOW_MS,history)).toHaveLength(1)
  })
 })
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { Monitor } from '../types'
-import { BUFF_NAMES, clusterBuffAlerts, emptyBuffClock } from '../lib/buffs'
+import { BUFF_ALERT_WINDOW_MS, BUFF_NAMES, clusterBuffAlerts, emptyBuffClock } from '../lib/buffs'
 import type { BuffClock, BuffTarget } from '../lib/buffs'
 import { createBuffSearch } from '../lib/buffSearch'
 import { startBuffTracker, waitingBuff } from '../lib/buffTracker'
@@ -84,7 +84,7 @@ export function useBuffDetection({ stream, videoRef, monitors, onAlert }: Option
         if (m.buffTarget === 'union-wealth' && m.warnBeforeSec === 0 && c.lastNumber !== 0 && !(m.id === id && ended)) return []
         return [{ id: m.id, name: BUFF_NAMES[m.buffTarget], expiresAt: c.expiresAt, cycle: c.cycle, warnBeforeSec: m.warnBeforeSec }]
       })
-      for (const group of clusterBuffAlerts(eligible, now, notified, 3000, history)) {
+      for (const group of clusterBuffAlerts(eligible, now, notified, BUFF_ALERT_WINDOW_MS, history)) {
         latest.current.onAlert(group.map(item => targets.find(m => m.id === item.id)!), ended ? id : undefined)
       }
     }

@@ -259,8 +259,9 @@ export function advanceBuffClock(previous:BuffClock,seconds:number|null,now:numb
   }
   return next
 }
+export const BUFF_ALERT_WINDOW_MS = 10_000
 export interface BuffAlertItem { id:string; name:string; expiresAt:number; cycle:number; warnBeforeSec:number }
-export function clusterBuffAlerts(items:BuffAlertItem[],now:number,notified:Set<string>,windowMs=3000,history:{expiresAt:number;warnBeforeSec:number}[]=[]):BuffAlertItem[][]{
+export function clusterBuffAlerts(items:BuffAlertItem[],now:number,notified:Set<string>,windowMs=BUFF_ALERT_WINDOW_MS,history:{expiresAt:number;warnBeforeSec:number}[]=[]):BuffAlertItem[][]{
   const remaining=items.filter(item=>!notified.has(`${item.id}:${item.cycle}`)).sort((a,b)=>a.expiresAt-b.expiresAt)
   const groups:BuffAlertItem[][]=[]
   while(remaining.length){

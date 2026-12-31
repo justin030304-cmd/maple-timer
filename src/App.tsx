@@ -1,6 +1,6 @@
 import { useCountdownDetection } from './hooks/useCountdownDetection';
 import { useBuffDetection } from './hooks/useBuffDetection';
-import { BUFF_NAMES } from './lib/buffs';
+import { BUFF_ALERT_WINDOW_MS, BUFF_NAMES } from './lib/buffs';
 import { readMonitorAudio } from './lib/monitorAudio';
 import RegionThumbnail from './components/RegionThumbnail';
 import RegionSelector from './components/RegionSelector';
@@ -291,7 +291,7 @@ export default function App() {
           {audio.sound === 'speech' && <div className="field-pair"><label>읽어 줄 문구<input aria-label={`${monitor.name} 읽어 줄 문구`} maxLength={200} value={audio.speechText} placeholder="비워 두면 감지 내용을 읽습니다" onChange={event => updateMonitor(monitor.id, { audio: { ...audio, speechText: event.target.value } })} /></label><label>알림 음성<select aria-label={`${monitor.name} 알림 음성`} value={audio.voiceURI} onChange={event => updateMonitor(monitor.id, { audio: { ...audio, voiceURI: event.target.value } })}><option value="">한국어 여성 음성 우선 · 자동</option>{audio.voiceURI && !voices.some(voice => voice.voiceURI === audio.voiceURI) && <option value={audio.voiceURI}>저장된 음성 · 이 기기에서 사용 불가</option>}{voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}</select></label></div>}
           <p>개별 음량에 공통 음량을 곱해 재생합니다. 전체 음소거는 모든 알림에 적용됩니다.</p>
         </div>
-        {monitor.buffTarget && <p>아이콘이 이동하면 자동으로 다시 찾습니다. 남은 시간이 59초 이하이고 두 번 감소하면 종료 시점을 추적합니다. 알림 시점이 같고 종료 예정 시각이 3초 이내인 버프는 한 번에 알립니다.</p>}
+        {monitor.buffTarget && <p>아이콘이 이동하면 자동으로 다시 찾습니다. 남은 시간이 59초 이하이고 두 번 감소하면 종료 시점을 추적합니다. 미리 알림 설정이 같고 예상 종료 시각 차이가 {BUFF_ALERT_WINDOW_MS / 1000}초 이내면 먼저 끝나는 버프에 맞춰 한 번만 알립니다.</p>}
         {monitor.kind === 'buff' && <label>버프 이름<input aria-label="버프 이름" maxLength={40} value={monitor.name} onChange={(event) => updateMonitor(monitor.id, { name: event.target.value })} /></label>}
         {isRune ? <div className="rune-settings">
           <p>미니맵 부분을 인식 영역으로 지정해 주세요. 설명용 빨간 테두리가 아니라 안쪽의 보라·하늘색 또는 흰 테두리의 보라색 마름모를 찾습니다.</p>

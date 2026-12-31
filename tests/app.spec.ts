@@ -1321,7 +1321,7 @@ test('buff matcher distinguishes supplied potion and union icons and the digit m
   expect(result.readings).toEqual([60,53,46,39,32,25,18,11,9,8,7,6,5])
 })
 
-test('two tracked buffs group into one ten-second alert and losing the shared source suppresses further alerts',async({page})=>{
+test('two tracked buffs six seconds apart share one alert and losing the shared source suppresses further alerts',async({page})=>{
   test.setTimeout(40_000)
   await mockCapture(page);await mockSpeech(page)
   await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
@@ -1334,7 +1334,7 @@ test('two tracked buffs group into one ten-second alert and losing the shared so
     const capture=window.__capture!,ctx=capture.canvas.getContext('2d')!,start=Date.now()
     const draw=()=>{
       ctx.fillStyle='#151e19';ctx.fillRect(0,0,1280,720)
-      for(const [index,x,initial] of [[0,900,14],[1,1040,16]]){
+      for(const [index,x,initial] of [[0,900,14],[1,1040,20]]){
         const seconds=Math.max(0,initial-Math.floor((Date.now()-start)/1000)),y=80
         ctx.imageSmoothingEnabled=false;ctx.drawImage(sprite,index*32,0,32,32,x,y,44,44)
         // A real seconds display replaces the old white minute counter.
@@ -1358,7 +1358,9 @@ test('two tracked buffs group into one ten-second alert and losing the shared so
   const grouped=page.locator('.activity-row').filter({hasText:'비약, 유니온의 부 곧 종료됩니다.'})
   await expect(grouped).toHaveCount(1,{timeout:15000})
   await expect.poll(()=>page.evaluate(()=>window.__spoken!.filter(item=>item.text==='버프 끝나가요').length)).toBe(1)
-  await page.waitForTimeout(2500)
+  // Wait past the later buff's own warning to catch a duplicate even if it has a different log entry.
+  await page.waitForTimeout(7500)
+  expect(await page.evaluate(()=>window.__spoken!.filter(item=>item.text==='버프 끝나가요').length)).toBe(1)
   await expect(grouped).toHaveCount(1)
   await page.getByRole('button',{name:'공유 종료',exact:true}).click()
   await expect(potion.locator('.timer-digits')).toHaveText('--:--')
