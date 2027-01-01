@@ -1,8 +1,9 @@
 import { captureArea, clipArea } from './searchFrame'
 import type { ROI } from '../types'
-import { advanceBuffClock, advanceBuffIdentity, hasWhiteMinuteLabel, recognizeBuffTime, relocateBuff, verifyBuffEdges } from './buffs'
+import { advanceBuffClock, advanceBuffIdentity, hasWhiteMinuteLabel, recognizeBuffTime, relocateBuff, scoreBuffEdges } from './buffs'
 import type { BuffClock, BuffIdentity, BuffMatch, BuffTarget, BuffTimeReading } from './buffs'
 import { BUFF_DIGIT_MODEL } from './buffDigitModel'
+import type { BuffRecorder } from './buffDiagnostics'
 import type { createBuffSearch } from './buffSearch'
 
 export interface BuffObservation {
@@ -45,6 +46,7 @@ interface TrackerOptions {
   templates: ImageData
   search: ReturnType<typeof createBuffSearch>['search']
   previous: BuffClock
+  getRecorder: () => BuffRecorder | null
   publish: (observation: BuffObservation, ended?: boolean) => void
 }
 
@@ -65,6 +67,7 @@ export function startBuffTracker(options: TrackerOptions) {
 
   function publish(reading: BuffObservation, ended = false) {
     // lastReadAt also advances on misses. Only a confirmed icon renews presence.
+    if (!reading.candidate) options.getRecorder()?.miss(target, reading.clock.lastReadAt ?? Date.now())
     if (ended || reading.number === 0) lastSeenAt = undefined
     else if (reading.candidate) lastSeenAt = reading.clock.lastReadAt ?? undefined
     options.publish({ ...reading, lastSeenAt }, ended)
@@ -91,6 +94,7 @@ export function startBuffTracker(options: TrackerOptions) {
       if (!source || !context || waitingForFrame) throw new Error('버프 감시 화면을 읽을 수 없습니다.')
       const frameSize = source.videoWidth + 'x' + source.videoHeight
       if (resolution !== frameSize) {
+        options.getRecorder()?.reset(target)
         resolution = frameSize
         resetSlot()
         searchMisses = 0
@@ -108,7 +112,9 @@ export function startBuffTracker(options: TrackerOptions) {
         area = clipArea(size, slot.x - slot.size - 4, slot.y - 2 * slot.size - 4, slot.x + 2 * slot.size + 4, slot.y + 3 * slot.size + 4)
         image = captureArea(context, source, size, area)
         const local = { ...slot, x: slot.x - area.x, y: slot.y - area.y }
-        found = verifyBuffEdges(image, templates, local) ? local : relocateBuff(image, templates, local) ?? undefined
+        // Reuse the current match score instead of reporting the one from the first search.
+        local.score = scoreBuffEdges(image, templates, local)
+        found = local.score > 0 ? local : relocateBuff(image, templates, local) ?? undefined
       }
       if (!found) {
         const checkingRemoval = (ending?.fadedFrames ?? 0) >= 2
@@ -183,6 +189,14 @@ export function startBuffTracker(options: TrackerOptions) {
           } else if (whiteMinutes || (number !== null && number > 8)) ending = undefined
           else ending.fadedFrames = 0
         } else ending = undefined
+      }
+      // Retain the raw OCR result even if the clock rejects it below. The
+      // coordinates in found are relative to this exact analysis frame.
+      if (confirmed && found && image) {
+        options.getRecorder()?.observe({
+          at: now, source: { width: source.videoWidth, height: source.videoHeight }, analysis: size,
+          match: found, frame: image, time, whiteMinutes, rejected: !!clock.error, warnBeforeSec,
+        })
       }
       previous = clock
       if (clock.error) { detail = clock.error; number = null; time = null }

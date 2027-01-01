@@ -451,3 +451,48 @@ main { max-width: 1308px; padding: 25px 24px; }
   .hunt-mode button { padding: 6px 8px; font-size: 13px; }
   .hunt-buff-option { padding-inline: 17px; }
 }
+
+.buff-record-panel {
+  padding: 13px 20px; border-top: 1px solid #e9efeb; background: #f9fcfa;
+  color: var(--muted); font-size: 14px; line-height: 1.6; word-break: keep-all;
+}
+.buff-record-bar, .buff-record-actions, .buff-record-target, .buff-record-pair, .buff-record-reading {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+}
+.buff-record-bar { gap: 10px 20px; justify-content: space-between; }
+.buff-record-bar > div:first-child { flex: 1 1 420px; }
+.buff-record-bar label {
+  display: inline-flex; align-items: center; gap: 14px; color: var(--ink);
+  font-size: 15px; font-weight: 700; cursor: pointer;
+}
+.buff-record-panel p { margin-top: 4px; font-size: 13px; }
+.buff-record-actions { gap: 6px; }
+.buff-record-actions button {
+  display: inline-flex; align-items: center; gap: 5px; padding: 7px 10px;
+  border: 1px solid #d5e5dc; border-radius: 7px; background: white;
+  color: var(--accent-ink); font-size: 13px; font-weight: 700;
+}
+.buff-record-actions button[aria-expanded=true] svg { transform: rotate(180deg); }
+.buff-record-actions button.remove, .buff-record-panel [role=alert] { color: #a1332d; }
+.buff-record-list {
+  margin: 12px 0 0; padding: 0; list-style: none; max-height: 310px; overflow-y: auto;
+  background: white; border: 1px solid var(--line); border-radius: 8px; font-variant-numeric: tabular-nums;
+}
+.buff-record-list li {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 10px 14px;
+}
+.buff-record-list li + li { border-top: 1px solid var(--line); }
+.buff-record-list strong { color: var(--ink); }
+.buff-record-list time { margin-left: 10px; font-size: 13px; }
+.buff-record-target { font-size: 13px; }
+.buff-record-target + .buff-record-target { margin-top: 6px; }
+.buff-record-target strong { min-width: 80px; }
+.buff-record-pair { color: var(--ink); font-size: 14px; font-weight: 700; }
+.buff-record-reading { gap: 6px; }
+.buff-record-reading canvas { width: 36px; height: 36px; border-radius: 5px; }
+@media (max-width: 480px) {
+  .buff-record-panel { padding-inline: 16px; }
+  .buff-record-actions button { padding: 7px 8px; }
+  .buff-record-list li { padding: 10px; }
+  .buff-record-target strong { width: 100%; }
+}

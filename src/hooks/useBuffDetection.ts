@@ -5,6 +5,7 @@ import { BUFF_ALERT_WINDOW_MS, BUFF_NAMES, clusterBuffAlerts, emptyBuffClock } f
 import type { BuffClock, BuffTarget } from '../lib/buffs'
 import { createBuffSearch } from '../lib/buffSearch'
 import { startBuffTracker, waitingBuff } from '../lib/buffTracker'
+import type { BuffRecorder } from '../lib/buffDiagnostics'
 import type { BuffObservation } from '../lib/buffTracker'
 import templateURL from '../assets/buff-targets.png'
 
@@ -47,13 +48,14 @@ interface Options {
   videoRef: RefObject<HTMLVideoElement | null>
   monitors: Monitor[]
   watchForHunt: boolean
+  recorder: BuffRecorder | null
   onAlert: (monitors: Monitor[], endedId?: string) => void
 }
 
-export function useBuffDetection({ stream, videoRef, monitors, watchForHunt, onAlert }: Options) {
+export function useBuffDetection({ stream, videoRef, monitors, watchForHunt, recorder, onAlert }: Options) {
   const [observations, setObservations] = useState<Record<string, BuffObservation>>({})
-  const latest = useRef({ monitors, watchForHunt, onAlert })
-  latest.current = { monitors, watchForHunt, onAlert }
+  const latest = useRef({ monitors, watchForHunt, recorder, onAlert })
+  latest.current = { monitors, watchForHunt, recorder, onAlert }
   const session = useRef<ReturnType<typeof newSession> | null>(null)
   const sync = useRef<(() => void) | null>(null)
   const enabled = buffTargets(monitors, watchForHunt).length > 0
@@ -89,7 +91,11 @@ export function useBuffDetection({ stream, videoRef, monitors, watchForHunt, onA
         return [{ id: m.id, name: BUFF_NAMES[m.buffTarget], expiresAt: c.expiresAt, cycle: c.cycle, warnBeforeSec: m.warnBeforeSec }]
       })
       for (const group of clusterBuffAlerts(eligible, now, notified, BUFF_ALERT_WINDOW_MS, history)) {
-        latest.current.onAlert(group.map(item => targets.find(m => m.id === item.id)!), ended ? id : undefined)
+        const notifiedTargets = group.map(item => targets.find(m => m.id === item.id)!)
+        latest.current.onAlert(notifiedTargets, ended ? id : undefined)
+        latest.current.recorder?.alert(now, notifiedTargets.map(m => ({
+          target: m.buffTarget, warnBeforeSec: m.warnBeforeSec, ended: ended && m.id === id,
+        })))
       }
     }
 
@@ -122,6 +128,7 @@ export function useBuffDetection({ stream, videoRef, monitors, watchForHunt, onA
           trackers.set(m.id, startBuffTracker({
             target: m.buffTarget, warnBeforeSec: m.warnBeforeSec, templates, search, previous,
             video: () => videoRef.current,
+            getRecorder: () => latest.current.recorder,
             publish: (reading, ended) => publish(m.id, reading, ended),
           }))
         }

@@ -1426,6 +1426,7 @@ test('two tracked buffs six seconds apart share one alert and losing the shared 
   await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,monitors:DEFAULT_SETTINGS.monitors.map(m=>({...m,enabled:m.kind==='buff'}))}})
   await page.goto('/')
   await page.getByRole('button',{name:'소리 알림 활성화',exact:true}).click()
+  await page.getByRole('switch', { name: '인식 오류 자동 기록' }).click()
   await beginCapture(page)
   await page.evaluate(async()=>{
     const {BUFF_DIGIT_MODEL}=await import('/src/lib/'+'buffDigitModel.ts') as typeof import('../src/lib/buffDigitModel')
@@ -1457,6 +1458,12 @@ test('two tracked buffs six seconds apart share one alert and losing the shared 
   const grouped=page.locator('.activity-row').filter({hasText:'비약, 유니온의 부 곧 종료됩니다.'})
   await expect(grouped).toHaveCount(1,{timeout:15000})
   await expect.poll(()=>page.evaluate(()=>window.__spoken!.filter(item=>item.text==='버프 끝나가요').length)).toBe(1)
+  await expect(page.getByRole('button', { name: '기록 1건' })).toBeEnabled()
+  await page.getByRole('button', { name: '기록 1건' }).click()
+  const alertEntry = page.locator('.buff-record-list li').filter({ hasText: '종료 알림' })
+  await expect(alertEntry).toHaveCount(1)
+  await expect(alertEntry.locator('.buff-record-target strong')).toHaveText(['비약', '유니온의 부'])
+  await expect(alertEntry.locator('canvas')).toHaveCount(4)
   // Wait past the later buff's own warning to catch a duplicate even if it has a different log entry.
   await page.waitForTimeout(7500)
   expect(await page.evaluate(()=>window.__spoken!.filter(item=>item.text==='버프 끝나가요').length)).toBe(1)
@@ -1944,7 +1951,7 @@ for(const warnBeforeSec of [10,0]){
     test.setTimeout(45000)
     await mockCapture(page)
     await page.addInitScript(({key,settings})=>localStorage.setItem(key,JSON.stringify({version:1,settings})),{
-      key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,soundEnabled:false,monitors:[
+      key:SETTINGS_KEY,settings:{...DEFAULT_SETTINGS,recordBuffErrors:warnBeforeSec===0,soundEnabled:false,monitors:[
         ...DEFAULT_SETTINGS.monitors.filter(m=>m.kind!=='buff').map(m=>({...m,enabled:false})),
         {id:'union-disappearance',name:'유니온의 부',kind:'buff',buffTarget:'union-wealth',enabled:true,
           roi:{x:.5,y:0,width:.5,height:.5},durationSec:60,warnBeforeSec},
@@ -1993,6 +2000,14 @@ for(const warnBeforeSec of [10,0]){
     expect(await video.evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(20.2)
     await expect(warnings).toHaveCount(warnBeforeSec===10?1:0)
     await expect(endings).toHaveCount(warnBeforeSec===0?1:0)
+    if(warnBeforeSec===0){
+      await page.getByRole('button', { name: /기록 \d+건/ }).click()
+      const entry = page.locator('.buff-record-list li').filter({ hasText: '종료 알림' })
+      await expect(entry).toHaveCount(1)
+      await expect(entry).toContainText('아이콘 소멸 전 마지막 관측')
+    } else {
+      await expect(page.getByRole('button', { name: '기록 0건' })).toBeDisabled()
+    }
     await expect.poll(()=>video.evaluate(el=>(el as HTMLVideoElement).ended)).toBe(true)
     await expect(warnings).toHaveCount(warnBeforeSec===10?1:0)
     await expect(endings).toHaveCount(warnBeforeSec===0?1:0)

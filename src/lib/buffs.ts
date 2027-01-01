@@ -278,9 +278,13 @@ export function clusterBuffAlerts(items:BuffAlertItem[],now:number,notified:Set<
 
 /** Identity check for a previously found slot while the large countdown covers
  * its centre. A position alone is never enough to keep a target alive. */
-export function verifyBuffEdges(frame:PixelFrame,templates:PixelFrame,match:BuffMatch):boolean{
+export function scoreBuffEdges(frame:PixelFrame,templates:PixelFrame,match:BuffMatch):number{
   const tile=match.target==='potion'?0:1
-  return identityScore(frame,templates,tile,match.x,match.y,match.size)>0
+  return identityScore(frame,templates,tile,match.x,match.y,match.size)
+}
+
+export function verifyBuffEdges(frame:PixelFrame,templates:PixelFrame,match:BuffMatch):boolean{
+  return scoreBuffEdges(frame,templates,match)>0
 }
 
 /** Recheck nearby slots after a row reorder before running a full-frame search.

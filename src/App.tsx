@@ -1,4 +1,6 @@
 import { useCountdownDetection } from './hooks/useCountdownDetection';
+import { useBuffRecords } from './hooks/useBuffRecords';
+import BuffRecordPanel from './components/BuffRecordPanel';
 import { useBuffDetection } from './hooks/useBuffDetection';
 import { huntBuffState } from './lib/buffTracker';
 import { BUFF_ALERT_WINDOW_MS, BUFF_NAMES } from './lib/buffs';
@@ -172,7 +174,8 @@ export default function App() {
     if (audible) void speakAlert(message, audible);
   }, [log, notify, speakAlert]);
   const watchForHunt = settings.huntRequiresBuff && !!expMonitor?.enabled;
-  const buffObservations = useBuffDetection({ stream, videoRef, monitors: settings.monitors, watchForHunt, onAlert: onBuffAlert });
+  const diagnostics = useBuffRecords(settings.recordBuffErrors, stream);
+  const buffObservations = useBuffDetection({ stream, videoRef, monitors: settings.monitors, watchForHunt, recorder: diagnostics.recorder, onAlert: onBuffAlert });
   const now = Date.now();
   const huntBuff = stream && watchForHunt ? huntBuffState(buffObservations, now) : 'active';
   // A short miss keeps the same idle period. A full loss disconnects only
@@ -399,6 +402,11 @@ export default function App() {
                 </div>}
               </div>
               {monitors.filter(monitor => monitor.kind === kind).map(renderMonitor)}
+              {kind === 'buff' && <BuffRecordPanel records={diagnostics.records} storageError={diagnostics.storageError}
+                onClear={diagnostics.clear} enabled={settings.recordBuffErrors}>
+                <Toggle label="인식 오류 자동 기록" checked={settings.recordBuffErrors}
+                  onChange={() => setSettings(current => ({ ...current, recordBuffErrors: !current.recordBuffErrors }))} />
+              </BuffRecordPanel>}
               {kind === 'exp' && <div className="hunt-buff-option">
                 <label>
                   <Toggle checked={settings.huntRequiresBuff} label="버프 활성화 중에만 알림"
@@ -443,7 +451,7 @@ export default function App() {
           <li><span>03</span><div><strong>사냥 멈춤 감지 방식 선택하기</strong><p>‘경험치’는 연두색 바의 흰 숫자를 감시합니다. ‘MP 소모’는 파란 MP 바의 양 끝을 직접 지정하세요. MP가 줄 때만 시간을 다시 세고, 회복은 무시합니다. 알림 이름을 누르면 대기 시간을 바꿀 수 있습니다.</p></div></li>
           <li><span>04</span><div><strong>알림 목소리 선택하기</strong><p>화면 공유 시작 시 알림 소리도 함께 준비됩니다. 알림 설정에서 한국어 여성 음성을 선택하고 원하면 테스트로 확인하세요. 알림별로 이름을 눌러 미리 알릴 시간과 소리를 조정할 수 있습니다.</p></div></li>
         </ol>
-        <div className="setting-note"><ShieldCheck size={23} /><p>영상은 브라우저 메모리에서만 처리합니다. 게임 메모리 접근, 자동 키 입력, 게임 조작 기능은 없습니다.</p></div>
+        <div className="setting-note"><ShieldCheck size={23} /><p>화면은 기기에서만 분석합니다. ‘버프 알림’에서 ‘인식 오류 자동 기록’을 켜면 아이콘과 판독 정보를 이 브라우저에 보관합니다. 기록은 직접 내려받거나 삭제할 수 있습니다.</p></div>
       </>}
     </Modal></div>}
     <div className="audio-dock"><span className={`status-dot ${stream ? 'green' : ''}`} />{stream ? 'LIVE SESSION' : 'LOCAL WORKSPACE'}<SessionClock /><button onClick={() => {
