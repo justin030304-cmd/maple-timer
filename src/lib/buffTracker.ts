@@ -98,7 +98,7 @@ export function startBuffTracker(options: TrackerOptions) {
         resolution = frameSize
         resetSlot()
         searchMisses = 0
-        previous = { ...previous, valid: false, pendingEnd: null, lastNumber: null, lastNumberAt: null, drops: 0 }
+        previous = { ...previous, valid: false, minute: null, pendingEnd: null, lastNumber: null, lastNumberAt: null, drops: 0 }
       }
       const scale = Math.min(1, 1920 / source.videoWidth)
       const width = Math.round(source.videoWidth * scale), height = Math.round(source.videoHeight * scale)
@@ -151,11 +151,14 @@ export function startBuffTracker(options: TrackerOptions) {
       let number: number | null = null, time: BuffTimeReading | null = null
       let detail = '대상 아이콘을 찾는 중'
       let whiteMinutes = false
+      const rejected: { partial?: BuffTimeReading } = {}
       if (found && image) {
-        time = recognizeBuffTime(image, found, BUFF_DIGIT_MODEL)
+        time = recognizeBuffTime(image, found, BUFF_DIGIT_MODEL, rejected)
         if (time) {
           number = time.seconds
           detail = number > 59 ? `아이콘 감지됨 · ${time.display} 남음 · 59초 이하에서 종료 추적` : '초 단위 감소 확인 중'
+        } else if (rejected.partial) {
+          detail = '분 표시가 가려졌을 수 있어요 · 알림 보류'
         } else if (hasWhiteMinuteLabel(image, found)) {
           whiteMinutes = true
           detail = '분 단위 표시 확인 · 마지막 59초 대기'
@@ -164,7 +167,7 @@ export function startBuffTracker(options: TrackerOptions) {
       // A first reading remains private until the same icon is confirmed.
       let baseline = previous
       if (!confirmed) {
-        if (found && number !== null && number <= 59 && previous.pendingEnd === null) {
+        if (found && number !== null && previous.pendingEnd === null) {
           identity.firstRead = advanceBuffClock(previous, number, now)
         }
         number = null
@@ -176,7 +179,8 @@ export function startBuffTracker(options: TrackerOptions) {
       if (target === 'union-wealth') {
         // Union can hide the final digits. Require both a fade and a full
         // search miss before announcing an end without a visible zero.
-        if (clock.valid && clock.expiresAt !== null && number !== null && number <= 8) {
+        if (clock.error || rejected.partial) ending = undefined
+        else if (clock.valid && clock.expiresAt !== null && number !== null && number <= 8) {
           ending = { expiresAt: clock.expiresAt, fadedFrames: 0 }
         } else if (ending && now <= ending.expiresAt + 6000) {
           if (confirmed && number === null && !whiteMinutes) {
@@ -195,7 +199,7 @@ export function startBuffTracker(options: TrackerOptions) {
       if (confirmed && found && image) {
         options.getRecorder()?.observe({
           at: now, source: { width: source.videoWidth, height: source.videoHeight }, analysis: size,
-          match: found, frame: image, time, whiteMinutes, rejected: !!clock.error, warnBeforeSec,
+          match: found, frame: image, time: time ?? rejected.partial ?? null, whiteMinutes, rejected: !!clock.error, warnBeforeSec,
         })
       }
       previous = clock

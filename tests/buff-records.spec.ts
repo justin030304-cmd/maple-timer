@@ -119,7 +119,10 @@ test('a partly obscured FHD minute label saves its before and after icons withou
   const list = page.locator('.buff-record-list')
   await page.getByRole('button', { name: /기록 [1-9]\d*건/ }).click()
   const drop = list.locator('li').filter({ hasText: '시간 급감' })
+  // Keep the rejected value for diagnostics, but hide it from the live clock.
   await expect(drop).toContainText('9:12 → 12초')
+  await expect(digits).toHaveText('--:--')
+  await expect(page.locator('.kind-buff').first()).toContainText('알림 보류')
   await expect(drop.locator('canvas')).toHaveCount(2)
   await expect(list).not.toContainText('종료 알림')
 })
