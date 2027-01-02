@@ -38,12 +38,10 @@ describe('buff condition for hunting inactivity', () => {
     expect(huntBuffState({ ended }, 1500)).toBe('waiting')
     expect(huntBuffState({ ended, potion }, 1500)).toBe('active')
   })
-  it.each(['waiting', 'checking'] as const)('blocks both expired sources while %s', huntBuff => {
-    const mana = { edge: 80, pending: null, idleSince: 1000, lastSpentAt: null, lastReadAt: 31000 }
-    for (const source of [expOptions(31000), { ...options, mana }]) {
-      expect(timerRuntime(expMonitor, null, 31000, { ...source, huntBuff })).toMatchObject({ status: 'waiting', lastEventAt: null })
-      expect(timerRuntime(expMonitor, null, 31000, { ...source, huntBuff: 'active' }).status).toBe('expired')
-    }
+  it.each(['waiting', 'checking'] as const)('blocks expired EXP alerts while %s', huntBuff => {
+    const source = expOptions(31000)
+    expect(timerRuntime(expMonitor, null, 31000, { ...source, huntBuff })).toMatchObject({ status: 'waiting', lastEventAt: null })
+    expect(timerRuntime(expMonitor, null, 31000, { ...source, huntBuff: 'active' }).status).toBe('expired')
   })
 })
 
@@ -165,15 +163,13 @@ function memoryStorage(initial = '') {
 }
 
 describe('persistent settings', () => {
-  it('opts in to buff-only hunting explicitly and persists it across modes', () => {
+  it('persists the opt-in buff condition for hunting alerts', () => {
     for (const huntRequiresBuff of [undefined, false, 'true', 1]) {
       const storage = memoryStorage(JSON.stringify({ version: 1, settings: { huntRequiresBuff } }))
       expect(loadSettings(storage).huntRequiresBuff).toBe(false)
     }
     const storage = memoryStorage()
-    saveSettings({ ...DEFAULT_SETTINGS, huntRequiresBuff: true, huntMode: 'mana' }, storage)
-    expect(loadSettings(storage).huntRequiresBuff).toBe(true)
-    saveSettings({ ...loadSettings(storage), huntMode: 'exp' }, storage)
+    saveSettings({ ...DEFAULT_SETTINGS, huntRequiresBuff: true }, storage)
     expect(loadSettings(storage).huntRequiresBuff).toBe(true)
   })
   it('fills missing automatic targets and clears only obsolete coordinates', () => {
@@ -190,19 +186,22 @@ describe('persistent settings', () => {
     const loaded = loadSettings(storage)
     expect(loaded).toMatchObject({ voiceURI: 'Microsoft SunHi Korean', speechRate: 1.3, notificationSound: 'speech' })
   })
-  it('keeps the MP choice separate from EXP and defaults older settings to experience', () => {
-    const prior = { expDetectionMode: 'ocr', monitors: [expMonitor], expIdleSec: 35 }
-    const storage = memoryStorage(JSON.stringify({ version: 1, settings: prior }))
-    const settings = loadSettings(storage)
-    expect(settings).toMatchObject({ huntMode: 'exp', manaRoi: null, expDetectionMode: 'ocr' })
+  it('drops obsolete MP settings without overwriting the saved EXP crop or preferences', () => {
     const manaRoi = { x: .5, y: .75, width: .125, height: .03125 }
-    saveSettings({ ...settings, huntMode: 'mana', manaRoi }, storage)
-    const reloaded = loadSettings(storage)
-    expect(reloaded).toMatchObject({ huntMode: 'mana', manaRoi, expIdleSec: 35, expDetectionMode: 'ocr' })
-    expect(reloaded.monitors.find(m => m.kind === 'exp')?.roi).toEqual(expMonitor.roi)
-    expect(loadSettings(memoryStorage(JSON.stringify({ version: 1, settings: {
-      huntMode: 'both', manaRoi: { ...manaRoi, width: 0 },
-    } })))).toMatchObject({ huntMode: 'exp', manaRoi: null })
+    for (const roi of [expMonitor.roi, null]) {
+      const prior = {
+        huntMode: 'mana', manaRoi, expDetectionMode: 'ocr', expIdleSec: 35, huntRequiresBuff: true,
+        monitors: [{ ...expMonitor, roi, audio: { sound: 'silent', volume: .4 } }],
+      }
+      const storage = memoryStorage(JSON.stringify({ version: 1, settings: prior }))
+      const settings = loadSettings(storage)
+      expect(settings).toMatchObject({ expIdleSec: 35, expDetectionMode: 'ocr', huntRequiresBuff: true })
+      expect(settings.monitors.find(m => m.kind === 'exp')).toMatchObject({ roi, audio: { sound: 'silent', volume: .4 } })
+      saveSettings(settings, storage)
+      const saved = JSON.parse(storage.getItem(SETTINGS_KEY)!).settings
+      expect(saved).not.toHaveProperty('huntMode')
+      expect(saved).not.toHaveProperty('manaRoi')
+    }
   })
   it('roundtrips customized rune detector thresholds', () => {
     const storage = memoryStorage()

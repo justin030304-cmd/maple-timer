@@ -15,7 +15,6 @@ declare global {
     __loadSpeechVoices?: () => void
     __experienceAnimation?: number
     __previewPngs?: number
-    __manaAnimation?: number
     __ocrRecognizePosts?: number
   }
 }
@@ -339,7 +338,7 @@ test('missing Korean voices show an error without playing a bell or changing the
   expect((await stored(page)).notificationSound).toBe('speech')
 })
 
-test('editing hunt mode leaves a pending rune voice alone, disabling the rune stops it', async ({ page }) => {
+test('changing the hunting buff condition leaves a pending rune voice alone, disabling the rune stops it', async ({ page }) => {
   await mockSpeech(page, false, true)
   await page.goto('/')
   const rune = card(page, '룬')
@@ -347,7 +346,7 @@ test('editing hunt mode leaves a pending rune voice alone, disabling the rune st
   await rune.getByRole('button', { name: '소리 미리 듣기' }).click()
   await expect.poll(() => page.evaluate(() => window.__spoken!.length)).toBe(1)
   const before = await page.evaluate(() => window.__cancelCount!)
-  await page.getByRole('button', { name: 'MP 소모', exact: true }).click()
+  await page.getByRole('switch', { name: '버프 활성화 중에만 알림' }).click()
   expect(await page.evaluate(() => window.__cancelCount!)).toBe(before)
   await expect(rune.getByRole('button', { name: '재생 대기 중…', exact: true })).toBeDisabled()
   await rune.getByRole('switch').click()
@@ -959,45 +958,38 @@ test('reference-style region dialog preserves source coordinates through zoom an
   await page.screenshot({path:'/tmp/maple-alert-rows.png',fullPage:true})
 })
 
-const manaMessage = '5초 동안 마나 소모가 없었습니다.'
-const barRegion = { x: .25, y: .75, width: .25, height: 24 / 720 }
-
-async function setupMana(page: Page, configured: boolean) {
+// Simulate a stored MP preference with a separate, valid EXP region.
+test('an old MP preference opens EXP monitoring and preserves the inactivity settings', async ({ page }) => {
   await mockCapture(page)
-  await mockSpeech(page)
-  await page.addInitScript(({ key, configured, roi, defaults }) => {
+  const roi = { x: .1, y: .17, width: 370 / 1280, height: 26 / 720 }
+  await page.addInitScript(({ key, defaults, roi }) => {
     if (localStorage.getItem(key)) return
     localStorage.setItem(key, JSON.stringify({ version: 1, settings: {
-      ...defaults, huntMode: configured ? 'mana' : 'exp', manaRoi: configured ? roi : null,
-      expIdleSec: 5, expDetectionMode: 'ocr',
-      monitors: defaults.monitors.map(m => ({ ...m, enabled: m.kind === 'exp',
-        roi: m.kind === 'exp' ? { x: .125, y: .5, width: .25, height: .0625 } : null,
-        audio: { sound: 'speech', volume: 1, voiceURI: '', speechText: '' },
-      })),
+      ...defaults, huntMode: 'mana', manaRoi: { x: .25, y: .75, width: .25, height: 24 / 720 },
+      expIdleSec: 35, monitors: defaults.monitors.map(m => ({ ...m, enabled: m.kind === 'exp', roi: m.kind === 'exp' ? roi : null })),
     } }))
-  }, { key: SETTINGS_KEY, configured, roi: barRegion, defaults: DEFAULT_SETTINGS })
+  }, { key: SETTINGS_KEY, defaults: DEFAULT_SETTINGS, roi })
   await page.goto('/')
-}
+  const row = card(page, '경험치 변화')
+  await expect(row).toContainText('35초 무변동')
+  await expect(page.getByRole('group', { name: '사냥 멈춤 감지 방식' })).toHaveCount(0)
+  await expect(page.getByText(/MP 소모|마나 소모|MP 바/)).toHaveCount(0)
+  const saved = await stored(page)
+  expect(saved).not.toHaveProperty('huntMode')
+  expect(saved).not.toHaveProperty('manaRoi')
+  const savedRegion = saved.monitors.find((m: { kind: string }) => m.kind === 'exp').roi
+  for (const [key, value] of Object.entries(roi)) expect(savedRegion[key]).toBeCloseTo(value, 8)
+  await page.reload()
+  await beginCapture(page)
+  await showHuntExperience(page)
+  await expect(row.locator('.tiny-status')).toHaveText('숫자 감시 중')
+  await row.locator('.monitor-name').click()
+  await expect(row.getByLabel('경험치 인식 방식')).toHaveValue('visual')
+  await row.getByRole('button', { name: '인식 영역 수정' }).click()
+  await expect(page.getByRole('dialog', { name: '경험치 바 영역 선택' })).toBeVisible()
+})
 
-// Send distinct frames even when MP is stable. Animate a red HP bar outside the selection.
-async function drawMana(page: Page, fill: number) {
-  await page.evaluate(fill => {
-    clearInterval(window.__manaAnimation)
-    const { canvas, track } = window.__capture!
-    const g = canvas.getContext('2d')!
-    const draw = () => {
-      g.fillStyle = '#151a22'; g.fillRect(0, 0, canvas.width, canvas.height)
-      g.fillStyle = '#f84a5d'; g.fillRect(320, 510, 160 + Math.round(performance.now() / 10) % 160, 22)
-      g.fillStyle = '#289af8'; g.fillRect(320, 540, fill, 24)
-      g.font = 'bold 13px sans-serif'; g.fillStyle = '#ffffff'; g.fillText('MP     12,345 / 25,000', 326, 556)
-      track.requestFrame?.()
-    }
-    draw()
-    window.__manaAnimation = window.setInterval(draw, 100)
-  }, fill)
-}
-
-// Compose the captured minute-label icons with the test's live EXP or MP row.
+// Compose the captured minute-label icons with the test's live EXP row.
 async function showHuntBuffs(page: Page, icons: 'potion' | 'union' | 'both' | 'none') {
   await page.evaluate(async icons => {
     const image = new Image()
@@ -1013,61 +1005,23 @@ async function showHuntBuffs(page: Page, icons: 'potion' | 'union' | 'both' | 'n
   }, icons)
 }
 
-test('MP hunting waits for either buff, even with both expiry alerts off, and rearms after loss', async ({ page }) => {
-  test.setTimeout(55_000)
-  await setupMana(page, true)
-  const option = page.getByRole('switch', { name: '버프 활성화 중에만 알림' })
-  const row = card(page, '마나 소모')
-  const status = row.locator('.tiny-status')
-  const alerts = () => page.evaluate(() => window.__spoken!.map(alert => alert.text))
-  await expect(option).not.toBeChecked()
-  await option.click()
-  await page.reload()
-  await expect(option).toBeChecked()
-  await beginCapture(page)
-  await keepExperienceLive(page)
-  await page.evaluate(() => {
-    const ctx = window.__capture!.canvas.getContext('2d')!
-    ctx.fillStyle = '#289af8'
-    ctx.fillRect(320, 540, 210, 24)
-  })
-  await expect(status).toHaveText('버프 대기 중')
-  await page.waitForTimeout(5300)
-  expect(await alerts()).toEqual([])
-  await showHuntBuffs(page, 'potion')
-  await expect(status).toHaveText('MP 감시 중', { timeout: 10000 })
-  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
-  await expect(page.locator('.kind-buff .timer-digits')).toHaveText(['OFF', 'OFF'])
-  await expect.poll(alerts, { timeout: 8000 }).toEqual([manaMessage])
-  await showHuntBuffs(page, 'none')
-  await expect(status).toHaveText('버프 대기 중')
-  await expect(row.locator('.timer-digits')).toHaveText('--:--')
-  await showHuntBuffs(page, 'union')
-  await expect(status).toHaveText('MP 감시 중', { timeout: 10000 })
-  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
-  expect(await alerts()).toEqual([manaMessage])
-  await expect.poll(alerts, { timeout: 8000 }).toEqual([manaMessage, manaMessage])
-  await page.getByRole('button', { name: '공유 종료' }).click()
-  await beginCapture(page)
-  await expect(status).toHaveText('버프 대기 중')
-})
-
-test('EXP hunting keeps the remaining buff, suppresses expiry on loss and can turn the condition off', async ({ page }) => {
-  test.setTimeout(45_000)
+async function setupHunt(page: Page, options: { expiryEnabled: boolean; huntRequiresBuff: boolean }) {
   await mockCapture(page)
   await mockSpeech(page)
-  await page.addInitScript(({ key, defaults }) => {
+  await page.addInitScript(({ key, defaults, expiryEnabled, huntRequiresBuff }) => {
     if (localStorage.getItem(key)) return
     localStorage.setItem(key, JSON.stringify({ version: 1, settings: {
-      ...defaults, huntRequiresBuff: true, expIdleSec: 5,
-      monitors: defaults.monitors.map(m => ({ ...m, enabled: m.kind === 'exp' || m.kind === 'buff',
+      ...defaults, huntRequiresBuff, expIdleSec: 5,
+      monitors: defaults.monitors.map(m => ({ ...m, enabled: m.kind === 'exp' || (expiryEnabled && m.kind === 'buff'),
         audio: { sound: 'speech', volume: 1, voiceURI: '', speechText: '' },
         roi: m.kind === 'exp' ? { x: .1, y: .17, width: 370 / 1280, height: 26 / 720 } : null,
       })),
     } }))
-  }, { key: SETTINGS_KEY, defaults: DEFAULT_SETTINGS })
+  }, { key: SETTINGS_KEY, defaults: DEFAULT_SETTINGS, ...options })
   await page.goto('/')
-  await beginCapture(page)
+}
+
+async function showHuntExperience(page: Page) {
   await keepExperienceLive(page)
   await page.evaluate(async () => {
     const image = new Image()
@@ -1075,6 +1029,47 @@ test('EXP hunting keeps the remaining buff, suppresses expiry on loss and can tu
     await image.decode()
     window.__capture!.canvas.getContext('2d')!.drawImage(image, 0, 0, 370, 26, 128, 122.4, 370, 26)
   })
+}
+
+test('EXP hunting waits for either buff, even with both expiry alerts off, and rearms after loss', async ({ page }) => {
+  test.setTimeout(55_000)
+  await setupHunt(page, { expiryEnabled: false, huntRequiresBuff: false })
+  const option = page.getByRole('switch', { name: '버프 활성화 중에만 알림' })
+  const row = card(page, '경험치 변화')
+  const status = row.locator('.tiny-status')
+  const alerts = () => page.evaluate(() => window.__spoken!.map(alert => alert.text))
+  await expect(option).not.toBeChecked()
+  await option.click()
+  await page.reload()
+  await expect(option).toBeChecked()
+  await beginCapture(page)
+  await showHuntExperience(page)
+  await expect(status).toHaveText('버프 대기 중')
+  await page.waitForTimeout(5300)
+  expect(await alerts()).toEqual([])
+  await showHuntBuffs(page, 'potion')
+  await expect(status).toHaveText('숫자 감시 중', { timeout: 10000 })
+  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+  await expect(page.locator('.kind-buff .timer-digits')).toHaveText(['OFF', 'OFF'])
+  await expect.poll(alerts, { timeout: 8000 }).toEqual([experienceMessage])
+  await showHuntBuffs(page, 'none')
+  await expect(status).toHaveText('버프 대기 중')
+  await expect(row.locator('.timer-digits')).toHaveText('--:--')
+  await showHuntBuffs(page, 'union')
+  await expect(status).toHaveText('숫자 감시 중', { timeout: 10000 })
+  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
+  expect(await alerts()).toEqual([experienceMessage])
+  await expect.poll(alerts, { timeout: 8000 }).toEqual([experienceMessage, experienceMessage])
+  await page.getByRole('button', { name: '공유 종료' }).click()
+  await beginCapture(page)
+  await expect(status).toHaveText('버프 대기 중')
+})
+
+test('EXP hunting keeps the remaining buff, suppresses expiry on loss and can turn the condition off', async ({ page }) => {
+  test.setTimeout(45_000)
+  await setupHunt(page, { expiryEnabled: true, huntRequiresBuff: true })
+  await beginCapture(page)
+  await showHuntExperience(page)
   const row = card(page, '경험치 변화')
   const status = row.locator('.tiny-status')
   await showHuntBuffs(page, 'both')
@@ -1094,106 +1089,6 @@ test('EXP hunting keeps the remaining buff, suppresses expiry on loss and can tu
   await expect(experienceLog(page)).toHaveCount(1, { timeout: 8000 })
   await page.reload()
   await expect(option).not.toBeChecked()
-})
-
-test('MP mode uses a manually drawn gauge and remembers it independently from the EXP region', async ({ page }) => {
-  await setupMana(page, false)
-  const modes = page.getByRole('group', { name: '사냥 멈춤 감지 방식' })
-  const mp = modes.getByRole('button', { name: 'MP 소모' })
-  const exp = modes.getByRole('button', { name: '경험치' })
-  await expect(exp).toHaveAttribute('aria-pressed', 'true')
-  await mp.click()
-  const row = card(page, '마나 소모')
-  await beginCapture(page)
-  await drawMana(page, 230)
-  await expect(row.locator('.timer-digits')).toHaveText('--:--')
-  await row.getByRole('button', { name: 'MP 바 영역 선택' }).click()
-  const dialog = page.getByRole('dialog', { name: 'MP 바 영역 선택' })
-  await expect(dialog.getByRole('button', { name: '바 윗선 클릭' })).toHaveCount(0)
-  await expect(dialog.getByRole('button', { name: '적용' })).toBeDisabled()
-  const box = (await dialog.getByTestId('region-image').boundingBox())!
-  await page.mouse.move(box.x + .249 * box.width, box.y + .748 * box.height)
-  await page.mouse.down()
-  await page.mouse.move(box.x + .501 * box.width, box.y + .785 * box.height, { steps: 4 })
-  await page.mouse.up()
-  await expect(dialog.locator('.region-summary').getByRole('status')).toContainText('파란 MP 바가 보입니다')
-  await dialog.getByRole('button', { name: '적용' }).click()
-  await expect(row.locator('.tiny-status')).toHaveText('MP 감시 중')
-  const saved = await stored(page)
-  expect(saved.manaRoi.x).toBeCloseTo(.25, 2)
-  expect(saved.manaRoi.y).toBeCloseTo(.75, 2)
-  expect(saved.monitors.find((m: {kind: string}) => m.kind === 'exp').roi.x).toBe(.125)
-  await page.reload()
-  await expect(mp).toHaveAttribute('aria-pressed', 'true')
-  await expect(row.locator('.roi-link')).toHaveText('인식 영역 수정')
-  await exp.click()
-  await expect(card(page, '경험치 변화').locator('.roi-link')).toHaveText('인식 영역 수정')
-  await mp.click()
-  expect((await stored(page)).manaRoi).toEqual(saved.manaRoi)
-  await row.locator('.monitor-name').click()
-  await expect(row.getByText('경험치 영역 자동 찾기')).toHaveCount(0)
-  await row.getByRole('button', { name: '영역 초기화' }).click()
-  await expect(row.locator('.roi-link')).toHaveText('MP 바 영역 선택')
-  expect((await stored(page)).manaRoi).toBeNull()
-  expect((await stored(page)).monitors.find((m: {kind: string}) => m.kind === 'exp').roi.x).toBe(.125)
-})
-
-test('MP inactivity ignores recovery, alerts once, rearms on spend and pauses if the bar disappears', async ({ page }) => {
-  await setupMana(page, true)
-  await beginCapture(page)
-  await drawMana(page, 190)
-  const row = card(page, '마나 소모')
-  const timer = row.locator('.timer-digits')
-  const alerts = () => page.evaluate(() => window.__spoken!.map(x => x.text))
-  await expect(row.locator('.tiny-status')).toHaveText('MP 감시 중')
-  await expect(timer).toHaveText(/00:0[23]/)
-  await drawMana(page, 280)
-  await expect.poll(alerts, { timeout: 4200 }).toEqual([manaMessage])
-  await expect(timer).toHaveText('00:00')
-  await drawMana(page, 314)
-  await row.locator('.monitor-name').click()
-  const threshold = row.getByRole('spinbutton')
-  await threshold.fill('6')
-  await page.waitForTimeout(1300)
-  await threshold.fill('5')
-  await page.waitForTimeout(300)
-  expect(await alerts()).toEqual([manaMessage])
-  await drawMana(page, 260)
-  await expect(timer).toHaveText(/00:0[45]/)
-  await expect(row.locator('.experience-reading strong')).toHaveText(/\d/)
-  await expect.poll(alerts, { timeout: 7000 }).toEqual([manaMessage, manaMessage])
-  await drawMana(page, 220)
-  await expect(timer).toHaveText(/00:0[45]/)
-  await drawMana(page, 0)
-  await expect(row.getByRole('status')).toContainText('보류')
-  await expect(timer).toHaveText('--:--')
-  await page.waitForTimeout(5200)
-  expect(await alerts()).toEqual([manaMessage, manaMessage])
-  await drawMana(page, 240)
-  await expect(timer).toHaveText(/00:0[45]/)
-  await page.getByRole('button', { name: '공유 종료', exact: true }).click()
-  await expect(timer).toHaveText('--:--')
-})
-
-test('MP mode pauses on a stalled feed and switching modes cancels its deadline', async ({ page }) => {
-  await setupMana(page, true)
-  await beginCapture(page)
-  await drawMana(page, 210)
-  const row = card(page, '마나 소모')
-  await expect(row.locator('.tiny-status')).toHaveText('MP 감시 중')
-  await page.evaluate(() => clearInterval(window.__manaAnimation))
-  await expect(row.getByRole('status')).toContainText('새 화면')
-  await page.waitForTimeout(2300)
-  expect(await page.evaluate(() => window.__spoken)).toEqual([])
-  await drawMana(page, 180)
-  await expect(row.locator('.timer-digits')).toHaveText(/00:0[45]/)
-  await expect(row.locator('.experience-reading strong')).toHaveText('아직 없음')
-  await row.getByRole('switch').click()
-  await expect(row.locator('.timer-digits')).toHaveText('OFF')
-  await page.locator('.hunt-mode').getByRole('button', { name: '경험치' }).click()
-  await expect(card(page, '경험치 변화').locator('.timer-digits')).toHaveText('OFF')
-  await page.waitForTimeout(5100)
-  expect(await page.evaluate(() => window.__spoken)).toEqual([])
 })
 
 test('experience region dialog locates a floating bar by clicking its top line', async ({ page }) => {

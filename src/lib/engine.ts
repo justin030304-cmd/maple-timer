@@ -1,7 +1,5 @@
 import type { Monitor, MonitorRuntime } from '../types'
 import type { HuntBuffState } from './buffTracker'
-import { manaRuntime } from './mana'
-import type { ManaState } from './mana'
 
 export function formatTime(seconds: number): string {
   const safe = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0))
@@ -29,13 +27,11 @@ export interface TimerOptions {
   huntBuff?: HuntBuffState
   hasSource?: boolean
   exp?: ExpObservation
-  mana?: ManaState
   countdown?: {valid:boolean;expiresAt:number|null;lastReadAt:number|null;detail:string;error?:string}
   buff?: {identified?:boolean;seconds?:number|null;valid:boolean;expiresAt:number|null;lastReadAt:number|null;detail:string;error?:string}
   rune?: { present: boolean; score: number | null; frameError?: string | null }
 }
 
-/** The hunting alert uses exactly one observation source at a time. */
 export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs: number, options: TimerOptions): MonitorRuntime {
   const base = {
     remainingSec: monitor.kind === 'rune' ? 0 : monitor.kind === 'exp' ? options.expIdleSec : monitor.durationSec,
@@ -65,7 +61,6 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
       ? '버프 아이콘을 다시 확인하는 동안 알림을 보류합니다.'
       : '비약이나 유니온의 부가 감지되면 감시를 시작합니다.' }
   }
-  if (options.mana) return manaRuntime(options.mana, nowMs, options.expIdleSec)
 
   const exp = options.exp
   if (!exp || exp.loading) return {

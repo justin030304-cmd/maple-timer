@@ -11,10 +11,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notificationSound: 'speech',
   voiceURI: '',
   speechRate: 1,
-  huntMode: 'exp',
   huntRequiresBuff: false,
   recordBuffErrors: false,
-  manaRoi: null,
   expDetectionMode: 'visual',
   expIdleSec: 60,
   runeDetection: { minSize: 5, maxSize: 36, minScore: 0.7 },
@@ -56,7 +54,6 @@ function readRegion(value: unknown) {
 function readMonitor(value: unknown): Monitor | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.id) || typeof value.name !== 'string' || !kinds.includes(value.kind as ModuleKind)) return null
   const durationSec = Math.round(bounded(value.durationSec, 300, 1, 86400))
-  // Keep the original EXP crop when switching to the separately saved MP bar.
   const roi = value.kind === 'rune' || value.kind === 'exp' ? readRegion(value.roi) : null
   return {
     id: value.id, name: value.name.trim().slice(0, 60) || '이름 없는 모듈', kind: value.kind as ModuleKind,
@@ -101,10 +98,8 @@ export function loadSettings(storage: StorageLike | null = browserStorage()): Se
       notificationSound: saved.notificationSound === 'chime' ? 'chime' : 'speech',
       voiceURI: typeof saved.voiceURI === 'string' ? saved.voiceURI.slice(0, 512) : defaults.voiceURI,
       speechRate: bounded(saved.speechRate, defaults.speechRate, 0.7, 1.3),
-      huntMode: saved.huntMode === 'mana' ? 'mana' : 'exp',
       huntRequiresBuff: saved.huntRequiresBuff === true,
       recordBuffErrors: saved.recordBuffErrors === true,
-      manaRoi: readRegion(saved.manaRoi),
       expDetectionMode: saved.expDetectionMode === 'ocr' ? 'ocr' : 'visual',
       expIdleSec: Math.round(bounded(saved.expIdleSec, defaults.expIdleSec, 5, 3600)),
       runeDetection: readRuneDetection(saved.runeDetection),

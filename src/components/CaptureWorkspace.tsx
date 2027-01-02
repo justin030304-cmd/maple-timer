@@ -3,13 +3,13 @@ import { Check, Crosshair, Focus, Maximize, Monitor as MonitorIcon, Plus, Shield
 import ScreenPreview from './ScreenPreview'
 import type { ScreenPreviewProps } from './ScreenPreview'
 
-type Props = ScreenPreviewProps & { manaMode: boolean; ended: boolean }
+type Props = ScreenPreviewProps & { ended: boolean }
 const defaultRegion = { x: .1, y: .1, width: .2, height: .2 }
 const fieldNames = { x: 'X', y: 'Y', width: '너비', height: '높이' }
 
 // Timer ticks and digit readings never change the shared video or its editor.
 export default memo(function CaptureWorkspace({
-  stream, ended, manaMode, monitors, editingId, runeCandidate, onSelectMonitor, onRoiChange, onVideoReady,
+  stream, ended, monitors, editingId, runeCandidate, onSelectMonitor, onRoiChange, onVideoReady,
 }: Props) {
   const editing = monitors.find(monitor => monitor.id === editingId)
   const first = monitors.find(monitor => monitor.enabled) ?? monitors[0]
@@ -38,8 +38,8 @@ export default memo(function CaptureWorkspace({
       <div className="roi-intro">
         <span className="outlined-icon"><Focus size={23} /></span>
         <div>
-          <h2>룬·{manaMode ? 'MP' : '경험치'} 인식 영역</h2>
-          <p>미니맵과 {manaMode ? 'MP 바' : '경험치 숫자'} 영역을 조정할 수 있어요. 부스터와 버프는 자동으로 찾아요.</p>
+          <h2>룬·경험치 인식 영역</h2>
+          <p>미니맵과 경험치 숫자 영역을 조정할 수 있어요. 부스터와 버프는 자동으로 찾아요.</p>
         </div>
       </div>
       <div className="roi-chips">
@@ -69,7 +69,7 @@ export default memo(function CaptureWorkspace({
       <ShieldCheck size={23} />
       <div>
         <strong>화면 인식 기능 안내</strong>
-        <p>룬은 지정한 미니맵에서 보라·하늘색 또는 흰 테두리의 보라색 마름모를 찾는 실험 감지입니다. 비약·유니온의 부 아이콘과 부스터의 남은시간 박스가 보이면 자동으로 인식합니다. 사냥 멈춤 알림은 경험치 변화와 MP 소모 중 선택한 한 가지만 감시합니다.</p>
+        <p>룬은 지정한 미니맵에서 보라·하늘색 또는 흰 테두리의 보라색 마름모를 찾는 실험 감지입니다. 비약·유니온의 부 아이콘과 부스터의 남은시간 박스가 보이면 자동으로 인식합니다. 설정한 시간 동안 경험치 숫자가 바뀌지 않으면 사냥 멈춤 알림이 울립니다.</p>
       </div>
     </div>
   </>

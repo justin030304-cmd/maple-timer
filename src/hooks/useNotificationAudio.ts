@@ -146,8 +146,7 @@ export function useNotificationAudio(settings: Settings, notify: (message: strin
     stop();
     previewMonitor.current = monitor?.id;
     setTesting(true);
-    const message = monitor ? `${monitor.name} 알림입니다.` : settingsRef.current.huntMode === 'mana'
-      ? '알림 음성을 확인합니다. 마나 소모가 멈추면 알려드릴게요.'
+    const message = monitor ? `${monitor.name} 알림입니다.`
       : '알림 음성을 확인합니다. 경험치 영역에 변화가 없으면 알려드릴게요.';
     const result = await speak(message, true, monitor);
     if (!result || resolveMonitorAudio(settingsRef.current, message, monitor).sound !== 'speech') setTesting(false);
