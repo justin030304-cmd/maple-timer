@@ -358,6 +358,11 @@ export default function App() {
               <div className="module-heading">
                 <span className={`module-icon ${meta.className}`}><Icon size={20} /></span>
                 <div><h3>{meta.title}</h3><p>{meta.sub}</p></div>
+                {kind === 'exp' && <label className="hunt-buff-option" title="켜면 비약이나 유니온의 부가 감지될 때만 사냥 멈춤을 알립니다.">
+                  <span>버프 활성화 중에만 알림</span>
+                  <Toggle checked={settings.huntRequiresBuff} label="버프 활성화 중에만 알림"
+                    onChange={() => setSettings(current => ({ ...current, huntRequiresBuff: !current.huntRequiresBuff }))} />
+                </label>}
               </div>
               {monitors.filter(monitor => monitor.kind === kind).map(renderMonitor)}
               {kind === 'buff' && <BuffRecordPanel records={diagnostics.records} storageError={diagnostics.storageError}
@@ -365,14 +370,6 @@ export default function App() {
                 <Toggle label="인식 오류 자동 기록" checked={settings.recordBuffErrors}
                   onChange={() => setSettings(current => ({ ...current, recordBuffErrors: !current.recordBuffErrors }))} />
               </BuffRecordPanel>}
-              {kind === 'exp' && <div className="hunt-buff-option">
-                <label>
-                  <Toggle checked={settings.huntRequiresBuff} label="버프 활성화 중에만 알림"
-                    onChange={() => setSettings(current => ({ ...current, huntRequiresBuff: !current.huntRequiresBuff }))} />
-                  버프 활성화 중에만 알림
-                </label>
-                <span>켜면 비약이나 유니온의 부가 감지될 때만 사냥 멈춤을 알립니다.</span>
-              </div>}
             </section>;
           })}</aside>
         </div>

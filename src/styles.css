@@ -428,17 +428,14 @@ main { max-width: 1308px; padding: 25px 24px; }
 .monitor-bottom .auto-mode { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-ink); font-size: 14px; font-weight: 700; }
 .monitor-item.disabled .auto-mode { color: var(--muted); }
 
+.module-heading:has(.hunt-buff-option) > :is(.module-icon, div) { flex-shrink: 0; }
 .hunt-buff-option {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px;
-  padding: 13px 20px; border-top: 1px solid #e9efeb; background: #f9fcfa;
-  color: var(--muted); font-size: 14px; line-height: 1.6; word-break: keep-all;
-}
-.hunt-buff-option label {
-  display: inline-flex; align-items: center; gap: 14px; color: var(--ink);
-  font-size: 15px; font-weight: 700; cursor: pointer;
+  display: flex; align-items: center; gap: 10px; margin-inline-start: auto;
+  color: var(--ink); font-size: 15px; font-weight: 700; line-height: 1.4;
+  text-align: right; word-break: keep-all; text-wrap: balance; cursor: pointer;
 }
 @media (max-width: 480px) {
-  .hunt-buff-option { padding-inline: 17px; }
+  .hunt-buff-option { gap: 8px; font-size: 14px; }
 }
 
 .buff-record-panel {

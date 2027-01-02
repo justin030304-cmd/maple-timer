@@ -972,6 +972,26 @@ async function showHuntExperience(page: Page) {
   })
 }
 
+test('hunting buff switch stays to the right of the heading on desktop and mobile', async ({ page }) => {
+  await page.goto('/')
+  const title = page.getByRole('heading', { name: '사냥 멈춤 알림', exact: true })
+  const heading = page.locator('.module-heading').filter({ has: title })
+  const toggle = heading.getByRole('switch', { name: '버프 활성화 중에만 알림' })
+  await expect(toggle).toBeVisible()
+  for (const width of [1440, 1001, 760, 390, 360]) {
+    await page.setViewportSize({ width, height: 844 })
+    const titleBox = (await title.boundingBox())!
+    const switchBox = (await toggle.boundingBox())!
+    expect(switchBox.x).toBeGreaterThan(titleBox.x + titleBox.width)
+    expect(Math.abs(switchBox.y + switchBox.height / 2 - titleBox.y - titleBox.height / 2)).toBeLessThan(4)
+    expect(await heading.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  await heading.getByText('버프 활성화 중에만 알림', { exact: true }).click()
+  await expect(toggle).toBeChecked()
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+})
+
 test('EXP hunting waits for either buff, even with both expiry alerts off, and rearms after loss', async ({ page }) => {
   test.setTimeout(55_000)
   await setupHunt(page, { expiryEnabled: false, huntRequiresBuff: false })
