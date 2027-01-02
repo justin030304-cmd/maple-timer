@@ -226,7 +226,8 @@ export function matchBuffs(frame:PixelFrame,templates:PixelFrame,targets:BuffTar
   return result
 }
 
-interface MinuteRead { at: number; seconds: number; confirmed: boolean }
+interface TimedRead { at: number; seconds: number }
+interface MinuteRead extends TimedRead { confirmed: boolean }
 
 export interface BuffClock {
   expiresAt: number | null
@@ -235,6 +236,7 @@ export interface BuffClock {
   pendingEnd: number | null
   lastNumber: number | null
   minute: MinuteRead | null
+  beforeJump?: TimedRead
   drops: number
   valid: boolean
   cycle: number
@@ -259,8 +261,19 @@ function recentMinute(clock: BuffClock, now: number) {
 /** An icon/minute label alone never starts a clock. Require two observed second
  * decrements with a consistent deadline; unreadable or stale samples cannot alert. */
 export function advanceBuffClock(previous:BuffClock,seconds:number|null,now:number):BuffClock{
+  // Keep one recovery point while a possible renewal starts its own sequence.
+  // Only the very next reading can rejoin the old, confirmed countdown.
+  const saved = previous.beforeJump
+  if (saved && seconds !== null && seconds < saved.seconds && now >= saved.at && now - saved.at <= 4000
+    && Math.abs(now + seconds * 1000 - (saved.at + saved.seconds * 1000)) <= 1800) {
+    if (seconds >= 60) {
+      previous = { ...previous, minute: { ...saved, confirmed: true } }
+    } else if (saved.seconds < 60 && previous.expiresAt !== null) {
+      previous = { ...previous, lastNumber: saved.seconds, lastNumberAt: saved.at, pendingEnd: previous.expiresAt, drops: 2 }
+    }
+  }
   const minute = recentMinute(previous, now)
-  const next: BuffClock = { ...previous, minute, valid: false, lastReadAt: now, error: null }
+  const next: BuffClock = { ...previous, minute, beforeJump: undefined, valid: false, lastReadAt: now, error: null }
   // Missing samples disable alerts without extending the last trusted read.
   const recent=previous.lastNumberAt!==null&&now>=previous.lastNumberAt&&now-previous.lastNumberAt<=4000
   if(seconds===null)return recent ? next : clearSeconds(next)
@@ -276,6 +289,7 @@ export function advanceBuffClock(previous:BuffClock,seconds:number|null,now:numb
     next.minute = null
   }
   if (seconds >= 60) {
+    if (minute?.confirmed && earlyMs <= -5000) next.beforeJump = minute
     const consistent = minute && Math.abs(earlyMs) <= 1800
     const confirmed = !!consistent && (minute.confirmed || seconds < minute.seconds)
     return clearSeconds({ ...next, minute: { at: now, seconds, confirmed } })
@@ -283,6 +297,10 @@ export function advanceBuffClock(previous:BuffClock,seconds:number|null,now:numb
   // A transient glyph error must not move an established warning earlier.
   if(previous.expiresAt!==null&&end<previous.expiresAt-1800){
     return {...next,error:DROP_WARNING}
+  }
+  if (previous.valid && recent && previous.expiresAt !== null && end - previous.expiresAt >= 5000
+    && previous.lastNumber !== null && previous.lastNumberAt !== null && previous.drops === 2) {
+    next.beforeJump = { at: previous.lastNumberAt, seconds: previous.lastNumber }
   }
   next.lastNumberAt=now
   const fresh=recent
@@ -387,6 +405,26 @@ export interface DigitModel {digit:string;aspect:number;mask:number[]}
 export interface BuffTimeReading {seconds:number;display:string;format:'seconds'|'minutes-seconds';score:number}
 type TimeCandidate = BuffTimeReading & { partial?: true }
 type BuffTimeRegion=Pick<BuffMatch,'x'|'y'|'size'>&{target?:BuffTarget}
+
+// With the faint top row gone, a compact 8 has two loops in nine rows.
+// Scale a clean glyph once, using the same 10×16 grid as the captured digits.
+const compactEight = [
+  '.####.', '##..##', '##..##', '######', '.####.', '##..##', '##..##', '##..##', '.####.',
+]
+const compactUnionDigits: DigitModel[] = [
+  ...BUFF_OVERLAY_DIGITS,
+  // Let the open left side of a small 3 compete with the overlay 9.
+  ...BUFF_SMALL_DIGITS.filter(model => model.digit === '3'),
+  {
+    digit: '8', aspect: 6 / 9,
+    mask: Array.from({ length: 160 }, (_, i) => {
+      const row = Math.floor((Math.floor(i / 10) + .5) * 9 / 16)
+      const col = Math.floor((i % 10 + .5) * 6 / 10)
+      return Number(compactEight[row][col] === '#')
+    }),
+  },
+]
+
 /** Read explicit yellow mm:ss separately from unlabelled yellow seconds. White minute labels are excluded. */
 function readBuffTimeAtBox(frame:PixelFrame,match:BuffTimeRegion,models:DigitModel[],yellowThreshold=95,evidence?:{colon:boolean;rawColon?:boolean;iconX:number},textBand=false):TimeCandidate|null{
   const {size,x:originX,y:originY}=match,w=Math.round(size),h=w,mask=new Uint8Array(w*h),seen=new Uint8Array(w*h)
@@ -430,7 +468,10 @@ function readBuffTimeAtBox(frame:PixelFrame,match:BuffTimeRegion,models:DigitMod
   // Each font has its own text band. A wider band for the large overlay must
   // not introduce gold icon artwork into the legacy seconds-only reading.
   let best:TimeCandidate|null=null
-  for(const [index,family] of (unionTimer?[models,BUFF_OVERLAY_DIGITS,BUFF_SMALL_DIGITS]:match.target==='potion'?[models,BUFF_OVERLAY_DIGITS,BUFF_POTION_DIGITS]:[models,BUFF_OVERLAY_DIGITS]).entries()){
+  const overlay = unionTimer && w <= 36 ? compactUnionDigits : BUFF_OVERLAY_DIGITS
+  const families = unionTimer ? [models, overlay, BUFF_SMALL_DIGITS]
+    : match.target === 'potion' ? [models, overlay, BUFF_POTION_DIGITS] : [models, overlay]
+  for(const [index,family] of families.entries()){
     const glyphs=boxes.filter(box=>index===0 ? box.y>=h*.32 : box.y>=h*.27&&box.y+box.height>=h*.59&&box.y+box.height<=h*.74)
     if(!glyphs.length||glyphs.length>4||Math.max(...glyphs.map(b=>b.y))-Math.min(...glyphs.map(b=>b.y))>size*.13)continue
     // A filtered-out digit on the same line must not turn 45 into 4.
@@ -438,6 +479,9 @@ function readBuffTimeAtBox(frame:PixelFrame,match:BuffTimeRegion,models:DigitMod
       const centre=glyphs.reduce((sum,b)=>sum+b.y+b.height/2,0)/glyphs.length
       const row=textBoxes.filter(b=>Math.abs(b.y+b.height/2-centre)<=size*.13)
       if(row.some(box=>!glyphs.includes(box)))continue
+      // A gold strip on the Union rim can look like a leading 1 beside
+      // a centred 9. Exclude the wide gap before preferring two-digit votes.
+      if (unionTimer && glyphs.length === 2 && glyphs[1].x - glyphs[0].x - glyphs[0].width > w * .2) continue
       // A lone digit sits in the middle. At high thresholds the other half
       // of a two-digit timer can disappear completely, leaving e.g. 12 → 1.
       if(glyphs.length===1&&Math.abs(glyphs[0].x+glyphs[0].width/2-w/2)>w*.095)continue
@@ -494,7 +538,7 @@ function ambiguousMinute(reading: BuffTimeReading) {
 
 /** Border alignment can differ by a pixel after capture resizing. Retry
  * unreadable clocks and ambiguous small seconds with agreeing shifted reads. */
-export function recognizeBuffTime(frame:PixelFrame,match:BuffTimeRegion,models:DigitModel[],rejected?:{partial?:BuffTimeReading}):BuffTimeReading|null{
+export function recognizeBuffTime(frame:PixelFrame,match:BuffTimeRegion,models:DigitModel[],rejected?:{partial?:BuffTimeReading; minute?:boolean}):BuffTimeReading|null{
   const evidence:{colon:boolean;rawColon?:boolean;iconX:number}={colon:false,iconX:match.x}
   const direct=readBuffTimeAtBox(frame,match,models,95,evidence)
   // A single exposure can confuse 7/2 at the minute position or close
@@ -557,6 +601,7 @@ export function recognizeBuffTime(frame:PixelFrame,match:BuffTimeRegion,models:D
   // Repeating one exposure at different offsets is not independent evidence for 2/7.
   const agreed=complete.filter(v=>v.count>=2 && (!match.target || !ambiguousMinute(v.reading) || v.multipleLevels)).sort((a,b)=>b.count-a.count||b.reading.score-a.reading.score)
   const selected=agreed.length===1||agreed.length>1&&agreed[0].count>agreed[1].count?agreed[0].reading:null
+  if (!selected && rejected && clockEvidence) rejected.minute = true
   if (selected?.partial) {
     if (rejected) rejected.partial = selected
     return null

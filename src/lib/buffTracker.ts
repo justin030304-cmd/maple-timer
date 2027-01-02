@@ -98,7 +98,7 @@ export function startBuffTracker(options: TrackerOptions) {
         resolution = frameSize
         resetSlot()
         searchMisses = 0
-        previous = { ...previous, valid: false, minute: null, pendingEnd: null, lastNumber: null, lastNumberAt: null, drops: 0 }
+        previous = { ...previous, valid: false, minute: null, beforeJump: undefined, pendingEnd: null, lastNumber: null, lastNumberAt: null, drops: 0 }
       }
       const scale = Math.min(1, 1920 / source.videoWidth)
       const width = Math.round(source.videoWidth * scale), height = Math.round(source.videoHeight * scale)
@@ -124,7 +124,9 @@ export function startBuffTracker(options: TrackerOptions) {
           localMisses++
           previous = advanceBuffClock(previous, null, now)
           publish(waitingBuff(previous, '대상 아이콘 재확인 중 · 알림 보류'))
-          schedule(checkingRemoval ? 150 : 250)
+          // A reapplication can close the gap in well under a second. Count
+          // time spent checking nearby slots towards the retry interval.
+          schedule(checkingRemoval ? Math.max(50, 100 - (Date.now() - now)) : 250)
           return
         }
         // Invalidate a tracked clock before another icon can group it into an alert.
@@ -151,7 +153,7 @@ export function startBuffTracker(options: TrackerOptions) {
       let number: number | null = null, time: BuffTimeReading | null = null
       let detail = '대상 아이콘을 찾는 중'
       let whiteMinutes = false
-      const rejected: { partial?: BuffTimeReading } = {}
+      const rejected: { partial?: BuffTimeReading; minute?: boolean } = {}
       if (found && image) {
         time = recognizeBuffTime(image, found, BUFF_DIGIT_MODEL, rejected)
         if (time) {
@@ -179,13 +181,21 @@ export function startBuffTracker(options: TrackerOptions) {
       if (target === 'union-wealth') {
         // Union can hide the final digits. Require both a fade and a full
         // search miss before announcing an end without a visible zero.
-        if (clock.error || rejected.partial) ending = undefined
+        if (clock.error || rejected.partial || rejected.minute) ending = undefined
         else if (clock.valid && clock.expiresAt !== null && number !== null && number <= 8) {
           ending = { expiresAt: clock.expiresAt, fadedFrames: 0 }
         } else if (ending && now <= ending.expiresAt + 6000) {
           if (confirmed && number === null && !whiteMinutes) {
             ending.fadedFrames++
             detail = '유니온의 부 아이콘이 사라지는지 확인 중'
+            // The icon is still verified but its final digits may fade just
+            // before the warning. Bridge at most two seconds from a real read.
+            // Never extend this window on blank samples or infer a zero.
+            const remaining = ending.expiresAt - now
+            if (remaining > 0 && remaining <= warnBeforeSec * 1000 && clock.drops === 2
+              && clock.lastNumberAt !== null && now >= clock.lastNumberAt && now - clock.lastNumberAt <= 2000) {
+              clock = { ...clock, valid: true }
+            }
           } else if (!found) {
             ended = ending.fadedFrames >= 2 && now >= ending.expiresAt - 1000
             if (ended) clock = { ...clock, valid: true, expiresAt: Math.min(now, ending.expiresAt), lastReadAt: Date.now() }
@@ -218,7 +228,11 @@ export function startBuffTracker(options: TrackerOptions) {
 
     let delay = position ? 800 : 2000
     if (waitingForFrame || retryInitialSearch || identity.frames === 1) delay = 250
-    else if (ending?.fadedFrames) delay = 200
+    else if (ending?.fadedFrames) {
+      // Once removal is plausible, keep the sampling interval close to
+      // 200 ms even if reading the faded label itself took a while.
+      delay = now >= ending.expiresAt - 1000 ? Math.max(100, 200 - (Date.now() - now)) : 200
+    }
     else if (position && previous.pendingEnd !== null && !previous.valid) delay = 400
     // Recheck the live icon at its warning deadline.
     if (previous.valid && previous.expiresAt !== null && warnBeforeSec > 0) {
