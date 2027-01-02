@@ -373,7 +373,6 @@ footer > span:last-child { color: var(--muted); }
 .experience-settings { display: grid; gap: 10px; }
 .experience-settings > p { margin: 0; overflow-wrap: anywhere; }
 .experience-preview { display: block; width: 100%; max-height: 120px; object-fit: contain; background: white; border: 1px solid #dbe6dd; border-radius: 4px; padding: 5px; }
-.experience-raw { font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

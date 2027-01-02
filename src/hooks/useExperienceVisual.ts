@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { Monitor } from '../types'
 import type { ExpObservation } from '../lib/engine'
@@ -6,7 +6,11 @@ import { experienceGlyphs, experienceGlyphsChanged } from '../lib/experienceVisu
 import { createFrameCursor } from '../lib/searchFrame'
 import type { GlyphSample } from '../lib/experienceVisual'
 
-export function useExperienceVisual(stream: MediaStream | null, videoRef: RefObject<HTMLVideoElement | null>, monitor: Monitor | undefined, retry: number, showPreview: RefObject<boolean>) {
+export function useExperienceVisual(stream: MediaStream | null, videoRef: RefObject<HTMLVideoElement | null>, monitor: Monitor | undefined, expanded: boolean) {
+  const [retryVersion, setRetryVersion] = useState(0)
+  // Opening the preview must not reset the inactivity timer.
+  const showPreview = useRef(expanded)
+  showPreview.current = expanded
   const [view, setView] = useState<{ observation: ExpObservation | undefined; sourcePreview: string | null }>({ observation: undefined, sourcePreview: null })
   const roi = monitor?.roi
   useEffect(() => {
@@ -47,15 +51,15 @@ export function useExperienceVisual(stream: MediaStream | null, videoRef: RefObj
             pendingChange = false; confirmed = true
           }
         }
-        setView({ sourcePreview, observation: { value: '숫자 모양 확인됨', valid: confirmed, confirming: !confirmed, changePending: confirmed && pendingChange, lastChangedAt, lastReadAt: now } })
+        setView({ sourcePreview, observation: { valid: confirmed, confirming: !confirmed, changePending: confirmed && pendingChange, lastChangedAt, lastReadAt: now } })
       } catch (error) {
         baseline = null; lastChangedAt = null; confirmed = false; pendingChange = false
-        setView({ sourcePreview, observation: { value: null, valid: false, lastChangedAt: null, lastReadAt: null, error: error instanceof Error ? error.message : '경험치 숫자 모양을 확인하지 못했습니다.' } })
+        setView({ sourcePreview, observation: { valid: false, lastChangedAt: null, lastReadAt: null, error: error instanceof Error ? error.message : '경험치 숫자 모양을 확인하지 못했습니다.' } })
       }
     }
     sample()
     const timer = window.setInterval(sample, 500)
     return () => clearInterval(timer)
-  }, [stream, videoRef, monitor?.enabled, roi?.x, roi?.y, roi?.width, roi?.height, retry, showPreview])
-  return view
+  }, [stream, videoRef, monitor?.id, monitor?.enabled, roi?.x, roi?.y, roi?.width, roi?.height, retryVersion])
+  return { ...view, retry: () => setRetryVersion(value => value + 1) }
 }

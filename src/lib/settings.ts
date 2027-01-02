@@ -13,7 +13,6 @@ export const DEFAULT_SETTINGS: Settings = {
   speechRate: 1,
   huntRequiresBuff: false,
   recordBuffErrors: false,
-  expDetectionMode: 'visual',
   expIdleSec: 60,
   runeDetection: { minSize: 5, maxSize: 36, minScore: 0.7 },
   monitors: [
@@ -100,7 +99,6 @@ export function loadSettings(storage: StorageLike | null = browserStorage()): Se
       speechRate: bounded(saved.speechRate, defaults.speechRate, 0.7, 1.3),
       huntRequiresBuff: saved.huntRequiresBuff === true,
       recordBuffErrors: saved.recordBuffErrors === true,
-      expDetectionMode: saved.expDetectionMode === 'ocr' ? 'ocr' : 'visual',
       expIdleSec: Math.round(bounded(saved.expIdleSec, defaults.expIdleSec, 5, 3600)),
       runeDetection: readRuneDetection(saved.runeDetection),
       monitors,

@@ -12,7 +12,7 @@ import type { BuffTarget } from './buffs'
 const monitor: Monitor = { id: 'test', name: '테스트', kind: 'buff', enabled: true, roi: { x: 0.125, y: 0.125, width: 0.25, height: 0.25 }, durationSec: 120, warnBeforeSec: 10 }
 const options: TimerOptions = { expIdleSec: 30, hasSource: true }
 const expMonitor: Monitor = { ...monitor, kind: 'exp' }
-const observation = (patch: Partial<ExpObservation> = {}): ExpObservation => ({ value: '123456', lastChangedAt: 1000, lastReadAt: 1000, valid: true, ...patch })
+const observation = (patch: Partial<ExpObservation> = {}): ExpObservation => ({ lastChangedAt: 1000, lastReadAt: 1000, valid: true, ...patch })
 const expOptions = (now: number, patch: Partial<ExpObservation> = {}): TimerOptions => ({ ...options, exp: observation({ lastReadAt: now, ...patch }) })
 
 describe('buff condition for hunting inactivity', () => {
@@ -45,11 +45,11 @@ describe('buff condition for hunting inactivity', () => {
   })
 })
 
-describe('experience number OCR inactivity', () => {
-  it('counts confirmed numeric value changes without accumulating interval drift', () => {
+describe('visual EXP inactivity', () => {
+  it('times confirmed digit changes without accumulating interval drift', () => {
     expect(timerRuntime(expMonitor, 999999, 12500, expOptions(12500))).toMatchObject({ status: 'running', remainingSec: 18.5, lastEventAt: 1000 })
   })
-  it('alerts only after the inactivity threshold while identical values keep being read', () => {
+  it('alerts only after the inactivity threshold while the digits stay unchanged', () => {
     expect(timerRuntime(expMonitor, null, 29000, expOptions(29000)).status).toBe('running')
     expect(timerRuntime(expMonitor, null, 31000, expOptions(31000))).toMatchObject({ status: 'expired', remainingSec: 0, lastEventAt: 1000 })
     expect(timerRuntime(expMonitor, null, 1000000, expOptions(1000000))).toMatchObject({ status: 'expired', remainingSec: 0, lastEventAt: 1000 })
@@ -57,9 +57,9 @@ describe('experience number OCR inactivity', () => {
   it('never lets disabled modules alert', () => {
     expect(timerRuntime({ ...expMonitor, enabled: false }, 1000, 999999, expOptions(999999)).status).toBe('disabled')
   })
-  it('resets only when the confirmed numeric value changes, not on each fresh read', () => {
+  it('resets when a change in digit shapes is confirmed', () => {
     expect(timerRuntime(expMonitor, 32000, 32000, expOptions(32000))).toMatchObject({ status: 'expired', remainingSec: 0, lastEventAt: 1000 })
-    expect(timerRuntime(expMonitor, 1000, 32000, expOptions(32000, { value: '123457', lastChangedAt: 32000 }))).toMatchObject({ status: 'running', remainingSec: 30, lastEventAt: 32000 })
+    expect(timerRuntime(expMonitor, 1000, 32000, expOptions(32000, { lastChangedAt: 32000 }))).toMatchObject({ status: 'running', remainingSec: 30, lastEventAt: 32000 })
     expect(timerRuntime(expMonitor, 32000, 12000, { ...expOptions(12000), expIdleSec: 10 }).status).toBe('expired')
   })
   it('requires a shared source and a region before any timer can run', () => {
@@ -72,21 +72,20 @@ describe('experience number OCR inactivity', () => {
       expect(timerRuntime({ ...monitor, kind }, 1000, 999999, options).status).toBe('no-sample')
     }
   })
-  it('waits for a model or first numeric reading and ignores remembered pixel timestamps', () => {
+  it('waits for the first visual sample and ignores remembered pixel timestamps', () => {
     expect(timerRuntime(expMonitor, 1000, 999999, options)).toMatchObject({ status: 'waiting', lastEventAt: null })
-    expect(timerRuntime(expMonitor, 1000, 999999, expOptions(999999, { loading: true }))).toMatchObject({ status: 'waiting', detail: '경험치 숫자 인식 모델 준비 중' })
   })
-  it('blocks alerts for invalid, empty, errored, or unconfirmed OCR values', () => {
-    for (const patch of [{ valid: false }, { value: null }, { value: '' }, { value: '   ' }, { error: 'OCR 엔진 오류' }] as Partial<ExpObservation>[]) {
+  it('blocks alerts for invalid, errored, or unconfirmed EXP samples', () => {
+    for (const patch of [{ valid: false }, { error: '경험치 화면 오류' }] as Partial<ExpObservation>[]) {
       expect(timerRuntime(expMonitor, 1000, 999999, expOptions(999999, patch)).status).toBe('error')
     }
     expect(timerRuntime(expMonitor, 1000, 999999, expOptions(999999, { lastChangedAt: null })).status).toBe('waiting')
   })
-  it('waits for matching numeric readings without labeling confirmation as a model load or error', () => {
+  it('waits for the initial digit shapes to be confirmed', () => {
     expect(timerRuntime(expMonitor, null, 999999, expOptions(999999, { valid: false, confirming: true }))).toMatchObject({ status: 'waiting', detail: '경험치 숫자 연속 확인 중', lastEventAt: 1000 })
-    expect(timerRuntime(expMonitor, null, 999999, expOptions(999999, { valid: false, confirming: true, error: 'OCR 엔진 오류' }))).toMatchObject({ status: 'error', detail: 'OCR 엔진 오류' })
+    expect(timerRuntime(expMonitor, null, 999999, expOptions(999999, { valid: false, confirming: true, error: '경험치 화면 오류' }))).toMatchObject({ status: 'error', detail: '경험치 화면 오류' })
   })
-  it('rejects stale or missing readings instead of interpreting OCR failure as inactivity', () => {
+  it('rejects stale or missing readings to avoid false inactivity alerts', () => {
     expect(timerRuntime(expMonitor, null, 40000, expOptions(35999)).status).toBe('error')
     expect(timerRuntime(expMonitor, null, 40000, expOptions(36000)).status).toBe('expired')
     expect(timerRuntime(expMonitor, null, 40000, expOptions(40000, { lastReadAt: null })).status).toBe('error')
@@ -102,7 +101,7 @@ describe('experience number OCR inactivity', () => {
     // A rejected change resumes the old deadline; it must not reset inactivity.
     expect(timerRuntime(expMonitor, null, 40000, expOptions(40000, { changePending: false })).status).toBe('expired')
   })
-  it('surfaces OCR engine errors and suppresses alerts after sharing ends', () => {
+  it('surfaces frame capture errors and suppresses alerts after sharing ends', () => {
     expect(timerRuntime(expMonitor, 1000, 999999, expOptions(999999, { error: '숫자 읽기 실패' }))).toMatchObject({ status: 'error', detail: '숫자 읽기 실패' })
     expect(timerRuntime(expMonitor, 1000, 999999, { ...expOptions(999999, { error: '숫자 읽기 실패' }), hasSource: false }).status).toBe('waiting')
   })
@@ -186,7 +185,7 @@ describe('persistent settings', () => {
     const loaded = loadSettings(storage)
     expect(loaded).toMatchObject({ voiceURI: 'Microsoft SunHi Korean', speechRate: 1.3, notificationSound: 'speech' })
   })
-  it('drops obsolete MP settings without overwriting the saved EXP crop or preferences', () => {
+  it('drops obsolete MP and OCR settings without overwriting the saved EXP crop or preferences', () => {
     const manaRoi = { x: .5, y: .75, width: .125, height: .03125 }
     for (const roi of [expMonitor.roi, null]) {
       const prior = {
@@ -195,12 +194,13 @@ describe('persistent settings', () => {
       }
       const storage = memoryStorage(JSON.stringify({ version: 1, settings: prior }))
       const settings = loadSettings(storage)
-      expect(settings).toMatchObject({ expIdleSec: 35, expDetectionMode: 'ocr', huntRequiresBuff: true })
+      expect(settings).toMatchObject({ expIdleSec: 35, huntRequiresBuff: true })
       expect(settings.monitors.find(m => m.kind === 'exp')).toMatchObject({ roi, audio: { sound: 'silent', volume: .4 } })
       saveSettings(settings, storage)
       const saved = JSON.parse(storage.getItem(SETTINGS_KEY)!).settings
       expect(saved).not.toHaveProperty('huntMode')
       expect(saved).not.toHaveProperty('manaRoi')
+      expect(saved).not.toHaveProperty('expDetectionMode')
     }
   })
   it('roundtrips customized rune detector thresholds', () => {

@@ -42,7 +42,6 @@ export interface Settings {
   speechRate: number
   huntRequiresBuff: boolean
   recordBuffErrors: boolean
-  expDetectionMode: 'visual' | 'ocr'
   expIdleSec: number
   runeDetection: RuneDetectorSettings
   monitors: Monitor[]

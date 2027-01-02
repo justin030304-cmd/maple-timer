@@ -12,12 +12,10 @@ export function createRuntime(monitor: Monitor): MonitorRuntime {
 }
 
 export interface ExpObservation {
-  value: string | null
   lastChangedAt: number | null
   lastReadAt: number | null
   valid: boolean
   error?: string | null
-  loading?: boolean
   confirming?: boolean
   changePending?: boolean
 }
@@ -63,14 +61,14 @@ export function timerRuntime(monitor: Monitor, lastEventAt: number | null, nowMs
   }
 
   const exp = options.exp
-  if (!exp || exp.loading) return {
+  if (!exp) return {
     ...base,
     status: 'waiting',
-    detail: exp?.loading ? '경험치 숫자 인식 모델 준비 중' : '경험치 숫자 인식 · 첫 값 대기 중',
+    detail: '경험치 숫자 모양 확인 대기 중',
   }
   if (exp.error) return { ...base, status: 'error', detail: exp.error }
   if (exp.confirming && (exp.lastReadAt === null || nowMs - exp.lastReadAt <= 4000)) return { ...base, status: 'waiting', detail: '경험치 숫자 연속 확인 중' }
-  if (!exp.valid || !exp.value?.trim()) return { ...base, status: 'error', detail: '경험치 숫자를 읽지 못했습니다. 초록색 경험치 바의 숫자 부분으로 인식 영역을 조정해 주세요.' }
+  if (!exp.valid) return { ...base, status: 'error', detail: '경험치 숫자를 읽지 못했습니다. 초록색 경험치 바의 숫자 부분으로 인식 영역을 조정해 주세요.' }
   if (exp.lastReadAt === null || !Number.isFinite(exp.lastReadAt) || nowMs - exp.lastReadAt > 4000) return {
     ...base,
     status: 'error',

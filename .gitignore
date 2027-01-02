@@ -7,5 +7,5 @@ test-results/
 .env.*
 !.env.example
 
-# Recreated from package-lock integrity-checked OCR dependencies.
+# Generated assets left by older installations.
 public/ocr/

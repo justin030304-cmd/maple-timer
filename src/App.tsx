@@ -22,7 +22,7 @@ import { normalizeROI } from './lib/roi';
 import { isLikelyFemaleVoice, selectVoice } from './lib/speech';
 import { useNotificationAudio } from './hooks/useNotificationAudio';
 import { useRuneDetection } from './hooks/useRuneDetection';
-import { useExperienceDetection } from './hooks/useExperienceDetection';
+import { useExperienceVisual } from './hooks/useExperienceVisual';
 import type { ModuleKind, Monitor, ROI } from './types';
 
 const moduleMeta: Record<ModuleKind, { title: string; sub: string; icon: LucideIcon; className: string }> = {
@@ -167,7 +167,7 @@ export default function App() {
   // A short miss keeps the same idle period. A full loss disconnects only
   // EXP detection so a returning buff starts with fresh samples.
   const huntStream = huntBuff === 'waiting' ? null : stream;
-  const experience = useExperienceDetection({ stream: huntStream, videoRef, monitor: expMonitor, mode: settings.expDetectionMode, expanded: expandedId === expMonitor?.id });
+  const experience = useExperienceVisual(huntStream, videoRef, expMonitor, expandedId === expMonitor?.id);
   const huntPaused = huntBuff !== 'active';
   useEffect(() => {
     if (huntPaused && expMonitor?.id) stopAudio(expMonitor.id);
@@ -255,18 +255,16 @@ export default function App() {
         {automatic
           ? <strong className="auto-mode"><Focus size={15} />자동 인식</strong>
           : <button className={`roi-link ${monitor.roi ? 'configured' : ''}`} onClick={() => { if (stream) setRegionMonitorId(monitor.id); else { setEditingId(monitor.id); notify('화면 공유를 시작한 뒤 영역을 선택해 주세요.'); } }}><Crosshair size={14} />{editingId === monitor.id ? '영역 지정 중' : monitor.roi ? '인식 영역 수정' : isRune ? '미니맵 영역 선택' : '경험치 바 영역 선택'}</button>}
-        <span>{isRune ? '색상·모양 · 실험' : monitor.kind === 'exp' ? settings.expDetectionMode === 'visual' ? '숫자 모양 · 실험' : '숫자 OCR · 실험' : monitor.buffTarget ? BUFF_NAMES[monitor.buffTarget] + ' 아이콘 · 남은 시간' : '남은시간 박스 · 초 단위'}</span>
+        <span>{isRune ? '색상·모양 · 실험' : monitor.kind === 'exp' ? '숫자 모양 · 실험' : monitor.buffTarget ? BUFF_NAMES[monitor.buffTarget] + ' 아이콘 · 남은 시간' : '남은시간 박스 · 초 단위'}</span>
         {stream && thumbnail && <RegionThumbnail videoRef={videoRef} roi={thumbnail} label={`${monitor.name} 감시 영역 미리보기`} />}
       </div>
       {stream && monitor.roi && monitor.kind === 'exp' && monitor.enabled && <div className="monitor-crop wide-crop"><RegionThumbnail videoRef={videoRef} roi={monitor.roi} label={`${monitor.name} 감시 영역 미리보기`} /></div>}
       {waitingForBuff && <div className="experience-reading"><p>{runtime.detail}</p></div>}
       {monitor.kind === 'exp' && !waitingForBuff && <div className="experience-reading">
-        <span>{settings.expDetectionMode === 'visual' ? '숫자 모양 변화 감시' : experience.observation?.valid ? '현재 경험치' : '마지막 확인 경험치'}</span>
-        <strong data-testid="experience-value">{settings.expDetectionMode === 'visual' ? experience.observation?.valid ? '숫자 영역 확인됨' : '--' : experience.value?.display ?? '--'}</strong>
-        {experience.observation?.loading && <p>숫자 인식 모델 준비 중입니다. 처음 사용할 때는 잠시 걸릴 수 있어요.</p>}
+        <span>숫자 모양 변화 감시</span>
+        <strong data-testid="experience-value">{experience.observation?.valid ? '숫자 영역 확인됨' : '--'}</strong>
         {runtime.status === 'error' && <p role="status" className="experience-error">{runtime.detail}</p>}
-        {experience.observation?.confirming && <p>{settings.expDetectionMode === 'visual' ? '숫자 영역을 연속 프레임에서 확인하고 있습니다.' : '같은 숫자를 연속으로 확인하고 있습니다.'}</p>}
-        {experience.value?.kind === 'percent' && <p>퍼센트만 읽고 있습니다. 작은 변화를 감지하려면 총 경험치 숫자도 포함해 주세요.</p>}
+        {experience.observation?.confirming && <p>숫자 영역을 연속 프레임에서 확인하고 있습니다.</p>}
       </div>}
       {(isRune || monitor.kind === 'countdown') && !!stream && monitor.enabled && !audioReady && <button className="button small rune-audio-button" onClick={() => {
         setSettings((current) => ({ ...current, soundEnabled: true }));
@@ -311,18 +309,12 @@ export default function App() {
         </div>}
         {!waitingForBuff && (monitor.kind !== 'countdown' || runtime.detail !== countdown?.detail) && <p>{runtime.detail}</p>}
         {monitor.kind === 'exp' && <div className="experience-settings">
-          <label>경험치 인식 방식<select value={settings.expDetectionMode} onChange={event => setSettings(current => ({ ...current, expDetectionMode: event.target.value as 'visual' | 'ocr' }))}><option value="visual">숫자 모양 변화 감시 · 작은 글자용</option><option value="ocr">숫자 읽기 · OCR</option></select></label>
           <button className="button small" disabled={!stream} onClick={findExperienceRegion}>경험치 영역 자동 찾기</button>
           {experienceRegionError && <p role="status">{experienceRegionError}</p>}
-          {settings.expDetectionMode === 'visual' && <p>작은 글자는 숫자 획의 변화를 비교합니다. 경험치 값으로 변환하지 않으며 바의 길이나 주변 이펙트는 비교하지 않습니다. 압축 잡음보다 작은 변화는 놓칠 수 있습니다.</p>}
-          <p>하단 연두색 경험치 바의 흰 숫자 전체를 인식 영역으로 지정해 주세요. 주변 효과나 바의 색 변화가 아니라 숫자 부분만 비교합니다.</p>
-          <p>{settings.expDetectionMode === 'visual' ? '연속 프레임에서 숫자 모양이 확인되면 감시를 시작합니다.' : '연속 2회 같은 숫자가 확인되면 감시를 시작합니다.'} 숫자가 바뀌면 대기 시간을 다시 세며, 숫자를 읽지 못하면 알림을 보류하고 정상 판독 후 새로 시작합니다.</p>
-          {experience.confidence !== null && <p>OCR 판독 점수: {Math.round(experience.confidence)}점 · 정확도 수치가 아닙니다.</p>}
-          {experience.rawText && <p className="experience-raw">최근 읽힌 문자: {experience.rawText}</p>}
+          <p>저장된 영역이 없으면 경험치 바의 흰 숫자를 자동으로 찾습니다. 숫자 모양의 변화가 두 번 연속 확인되면 대기 시간을 다시 셉니다. 숫자가 가려지면 알림을 보류합니다.</p>
           {experience.sourcePreview && <div><p>실제로 잘라낸 화면 · 흰 경험치 숫자 전체가 보여야 합니다.</p><img className="experience-preview" src={experience.sourcePreview} alt="경험치 원본 인식 영역" /></div>}
-          {experience.preview && <img className="experience-preview" src={experience.preview} alt="경험치 숫자 인식 미리보기" />}
-          <button className="button small" disabled={!stream || !monitor.enabled || !monitor.roi || experience.observation?.loading} onClick={() => { stopAudio(monitor.id); experience.retry(); }}>숫자 인식 다시 시작</button>
-          <p>영상은 브라우저 안에서만 분석합니다. {settings.expDetectionMode === 'visual' ? '작은 숫자 모양의 변화로 무변화 시간을 추정합니다. 미리보기에 경험치 숫자만 보이는지 확인해 주세요.' : '인식 모델과 글꼴·해상도에 따라 오인식할 수 있으므로 현재 경험치 표시가 게임 숫자와 맞는지 확인해 주세요.'}</p>
+          <button className="button small" disabled={!stream || !monitor.enabled || !monitor.roi} onClick={() => { stopAudio(monitor.id); experience.retry(); }}>숫자 인식 다시 시작</button>
+          <p>공유 화면은 브라우저 안에서만 분석합니다. 글자가 흐리면 작은 변화를 놓칠 수 있습니다.</p>
         </div>}
 
         {!automatic && monitor.roi && <div className="monitor-actions">
